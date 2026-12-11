@@ -129,6 +129,26 @@ func NewChecker(queryer Queryer) Checker {
 	return Checker{queryer: queryer}
 }
 
+// Single and batch checks use the same active user, role and grant rules.
+// Only the resource predicate and requested action vary.
+const userGrantExistsSQL = `EXISTS (
+	SELECT 1
+	FROM "user" u
+	JOIN user_role ur ON ur.user_id = u.id
+	JOIN "role" r ON r.id = ur.role_id AND COALESCE(r.enabled, false) = true
+	JOIN "permission" p ON p.role_id = r.id
+	LEFT JOIN entity e ON e.id = p.entity_id AND e.retired = false
+	LEFT JOIN app a ON a.id = e.app_id
+	LEFT JOIN page pg ON pg.id = p.page_id
+	LEFT JOIN app pa ON pa.id = pg.app_id
+	WHERE u.id = $1
+		AND COALESCE(u.enabled, false) = true
+		AND %s
+		AND COALESCE(p.retired, false) = false
+		AND %s
+	LIMIT 1
+)`
+
 // Check evaluates whether a user has an Entity permission action.
 func (c Checker) Check(ctx context.Context, request Request) (Decision, error) {
 	normalized, resource, err := normalizeRequest(request)
@@ -162,24 +182,7 @@ func (c Checker) Check(ctx context.Context, request Request) (Decision, error) {
 		actionSQL = fmt.Sprintf("COALESCE(p.actions, '[]'::jsonb) ? $%d", len(args))
 	}
 
-	sql := fmt.Sprintf(`
-SELECT EXISTS (
-	SELECT 1
-	FROM "user" u
-	JOIN user_role ur ON ur.user_id = u.id
-	JOIN "role" r ON r.id = ur.role_id AND COALESCE(r.enabled, false) = true
-	JOIN "permission" p ON p.role_id = r.id
-	LEFT JOIN entity e ON e.id = p.entity_id AND e.retired = false
-	LEFT JOIN app a ON a.id = e.app_id
-	LEFT JOIN page pg ON pg.id = p.page_id
-	LEFT JOIN app pa ON pa.id = pg.app_id
-	WHERE u.id = $1
-		AND COALESCE(u.enabled, false) = true
-		AND %s
-		AND COALESCE(p.retired, false) = false
-		AND %s
-	LIMIT 1
-)`, targetSQL, actionSQL)
+	sql := "SELECT " + fmt.Sprintf(userGrantExistsSQL, targetSQL, actionSQL)
 
 	var allowed bool
 	if err := c.queryer.QueryRow(ctx, sql, args...).Scan(&allowed); err != nil {

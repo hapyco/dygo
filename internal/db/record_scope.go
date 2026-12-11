@@ -75,7 +75,10 @@ func (s RecordStore) scopedReadWhere(where string, args []any, fields []string) 
 			continue
 		}
 		seen[predicate] = true
-		where += " AND (" + shiftPlaceholders(predicate, offset) + ")"
+		if where != "" {
+			where += " AND "
+		}
+		where += "(" + shiftPlaceholders(predicate, offset) + ")"
 	}
 	return where, args
 }
@@ -239,15 +242,21 @@ func shiftPlaceholders(sql string, offset int) string {
 	})
 }
 
-func (s RecordStore) selectList(layout recordLayout, scopeOffset int) string {
-	list := layout.selectList()
+// Add the caller's Field predicates to a copy of the base projection.
+// The SQL and decoder must use the same order for every row in the result.
+func (s RecordStore) readProjection(layout recordLayout, scopeOffset int) recordProjection {
+	projection := layout.projection
 	if s.scope == nil || len(s.scope.FieldRead) == 0 {
-		return list
+		return projection
 	}
-	for _, field := range sortedScopeFields(s.scope.FieldRead) {
-		list += ", (" + shiftPlaceholders(s.scope.FieldRead[field], scopeOffset) + ") AS " + quoteIdent("__dygo_read_"+field)
+	projection.readFields = sortedScopeFields(s.scope.FieldRead)
+	var sql strings.Builder
+	sql.WriteString(projection.selectSQL)
+	for _, field := range projection.readFields {
+		sql.WriteString(", (" + shiftPlaceholders(s.scope.FieldRead[field], scopeOffset) + ") AS " + quoteIdent("__dygo_read_"+field))
 	}
-	return list
+	projection.selectSQL = sql.String()
+	return projection
 }
 
 func (s RecordStore) proposedUpdatePredicate(layout recordLayout, mutation recordMutation, scopeOffset int) string {
@@ -258,34 +267,6 @@ func (s RecordStore) proposedUpdatePredicate(layout recordLayout, mutation recor
 	predicate := strings.ReplaceAll(s.scope.Where, quoteIdent(recordSelectSourceAlias), quoteIdent("_dygo_proposed"))
 	predicate = shiftPlaceholders(predicate, scopeOffset)
 	return fmt.Sprintf("EXISTS (SELECT 1 FROM (SELECT %s) AS %s WHERE %s)", proposed, quoteIdent("_dygo_proposed"), predicate)
-}
-
-func (s RecordStore) scopedRecordFromValues(layout recordLayout, values []any) (Record, error) {
-	baseCount := layout.recordValueCount()
-	if len(values) < baseCount {
-		return nil, recordError(RecordErrorInternal, "record column count did not match metadata", map[string]any{"entity": layout.Entity, "expected": baseCount, "actual": len(values)}, nil)
-	}
-	record, err := layout.recordFromValues(values[:baseCount])
-	if err != nil {
-		return nil, err
-	}
-	if s.scope == nil || len(values) == baseCount {
-		return record, nil
-	}
-	fields := sortedScopeFields(s.scope.FieldRead)
-	if len(values) != baseCount+len(fields) {
-		return nil, recordError(RecordErrorInternal, "record access column count did not match scope", map[string]any{"entity": layout.Entity}, nil)
-	}
-	for index, field := range fields {
-		allowed, ok := values[baseCount+index].(bool)
-		if !ok {
-			return nil, recordError(RecordErrorInternal, "record access value was invalid", map[string]any{"entity": layout.Entity, "field": field}, nil)
-		}
-		if !allowed {
-			delete(record, field)
-		}
-	}
-	return record, nil
 }
 
 func sortedScopeFields(values map[string]string) []string {

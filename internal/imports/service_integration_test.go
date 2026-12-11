@@ -48,7 +48,7 @@ func TestPostgresImportWorkerPersistsOutcomesWithCurrentActorPermissions(t *test
 	if _, err := pool.Exec(ctx, `UPDATE "job" SET enabled = false WHERE key = 'process-import' AND app_id = (SELECT id FROM app WHERE name = 'core')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := service.Start(ctx, dygo.ImportTarget{App: "core", Entity: "role"}, strings.NewReader("name,label\nrollback,Rollback\n"), dygo.ImportOptions{}); err == nil {
+	if _, err := service.Start(ctx, dygo.ImportTarget{App: "core", Entity: "role"}, strings.NewReader("name,label\n"+strings.Repeat("rollback,Rollback\n", 600)), dygo.ImportOptions{}); err == nil {
 		t.Fatal("Start() succeeded when the import Job was disabled")
 	}
 	var headerCount, rowCount, activityCount int
@@ -122,6 +122,14 @@ func TestPostgresImportWorkerPersistsOutcomesWithCurrentActorPermissions(t *test
 			}
 			if status.Status != wantStatus || status.TotalRows != 1 || status.Processed != 1 || status.Succeeded != wantSucceeded || status.Failed != wantFailed || len(status.Rows) != 1 {
 				t.Fatalf("import outcome = %+v", status)
+			}
+			progress, err := dygo.ImportProgress(ctx, service, info.ID)
+			if err != nil || progress.Status != status.Status || progress.Processed != status.Processed || progress.Failed != status.Failed || progress.Rows != nil {
+				t.Fatalf("progress = %+v, err = %v", progress, err)
+			}
+			other := NewService(pool, dygo.Actor{UserID: actor.UserID + 1, Email: "other@example.test"})
+			if _, err := dygo.ImportProgress(ctx, other, info.ID); err == nil {
+				t.Fatal("another user could read import progress")
 			}
 			row := status.Rows[0]
 			if row.Status != wantStatus || row.RowNumber != 1 {

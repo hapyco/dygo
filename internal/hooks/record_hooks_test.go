@@ -244,6 +244,9 @@ func TestRecordDataListPassesFiltersAndSortThroughHookQueryer(t *testing.T) {
 		t.Fatalf("Records.List() metadata query = %q, want app/entity lookup", queryer.rowSQL[0])
 	}
 	lastQuery := queryer.queries[len(queryer.queries)-1]
+	if strings.Contains(lastQuery, "COUNT(*)") {
+		t.Fatal("SDK list ran a total count that is absent from its result")
+	}
 	for _, want := range []string{`FROM "user"`, `WHERE "enabled" = $1::boolean`, `ORDER BY "full_name" DESC, "id" ASC`} {
 		if !strings.Contains(lastQuery, want) {
 			t.Fatalf("Records.List() query = %q, want %q", lastQuery, want)
@@ -499,8 +502,6 @@ func newUserRecordDataMutationQueryer(recordRows ...[]any) *recordDataMutationQu
 				{int64(103), "password", "Password", "password", false, false, false, nil, nil, nil, 3, nil},
 				{int64(104), "enabled", "Enabled", "boolean", false, false, true, []byte("true"), nil, nil, 4, nil},
 			}),
-			newRecordDataMutationRows(nil),
-			newRecordDataMutationRows(nil),
 		},
 	}
 	for _, row := range recordRows {
@@ -514,8 +515,6 @@ func newLogRecordDataMutationQueryer() *recordDataMutationQueryer {
 		row: newRecordDataMutationRow(int64(2), "core.log", "log", "log", "Log", "Diagnostic log", "file-text", false, false, false, false, "", []byte(`{"strategy":"random","length":16}`), "core", "Core", nil, nil),
 		rows: []pgx.Rows{
 			newRecordDataMutationRows(hookLogFieldRows()),
-			newRecordDataMutationRows(nil),
-			newRecordDataMutationRows(nil),
 		},
 	}
 }

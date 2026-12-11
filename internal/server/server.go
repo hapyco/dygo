@@ -682,17 +682,20 @@ func (h pageHandler) list(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, err, "", "")
 		return
 	}
+	resources := make([]dygo.Resource, len(pages))
+	for i, page := range pages {
+		resources[i] = dygo.Resource{Kind: dygo.ResourcePage, App: page.App.Name, Name: page.Key}
+	}
+	allowed, err := canReadMany(r.Context(), h.permissions, user, resources)
+	if err != nil {
+		writePermissionError(w, err)
+		return
+	}
 	visible := make([]db.MetadataPage, 0, len(pages))
-	for _, page := range pages {
-		err := h.permissions.Authorize(r.Context(), pagePermissionRequest(user, page.App.Name, page.Key, dygo.ActionRead))
-		if permissions.IsDenied(err) {
-			continue
+	for i, page := range pages {
+		if allowed[i] {
+			visible = append(visible, page)
 		}
-		if err != nil {
-			writePermissionError(w, err)
-			return
-		}
-		visible = append(visible, page)
 	}
 	writeJSON(w, http.StatusOK, dataEnvelope{Data: visible})
 }
@@ -829,20 +832,10 @@ func (h metadataHandler) listEntities(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, err, "", "")
 		return
 	}
-	filtered := make([]db.MetadataEntity, 0, len(entities))
-	for _, entity := range entities {
-		routeSlug := entity.RouteSlug()
-		if routeSlug == "" || entity.IsPrivate {
-			continue
-		}
-		canRead, err := h.canReadEntity(r.Context(), user, routeSlug)
-		if err != nil {
-			writePermissionError(w, err)
-			return
-		}
-		if canRead {
-			filtered = append(filtered, entity)
-		}
+	filtered, err := h.readableEntities(r.Context(), user, entities)
+	if err != nil {
+		writePermissionError(w, err)
+		return
 	}
 	writeJSON(w, http.StatusOK, dataEnvelope{Data: filtered})
 }
@@ -945,21 +938,65 @@ func (h metadataHandler) canReadEntity(ctx context.Context, user auth.User, enti
 }
 
 func (h metadataHandler) visibleAppNames(ctx context.Context, user auth.User, entities []db.MetadataEntity) (map[string]bool, error) {
+	readable, err := h.readableEntities(ctx, user, entities)
+	if err != nil {
+		return nil, err
+	}
 	visible := map[string]bool{}
+	for _, entity := range readable {
+		visible[entity.App.Name] = true
+	}
+	return visible, nil
+}
+
+func (h metadataHandler) readableEntities(ctx context.Context, user auth.User, entities []db.MetadataEntity) ([]db.MetadataEntity, error) {
+	candidates := make([]db.MetadataEntity, 0, len(entities))
+	resources := make([]dygo.Resource, 0, len(entities))
 	for _, entity := range entities {
-		routeSlug := entity.RouteSlug()
-		if routeSlug == "" {
+		if entity.RouteSlug() == "" || entity.IsPrivate {
 			continue
 		}
-		canRead, err := h.canReadEntity(ctx, user, routeSlug)
+		candidates = append(candidates, entity)
+		resources = append(resources, dygo.Resource{Kind: dygo.ResourceEntity, Name: entity.RouteSlug()})
+	}
+	allowed, err := canReadMany(ctx, h.permissions, user, resources)
+	if err != nil {
+		return nil, err
+	}
+	filtered := candidates[:0]
+	for i, entity := range candidates {
+		if allowed[i] {
+			filtered = append(filtered, entity)
+		}
+	}
+	return filtered, nil
+}
+
+// Keep custom permission checkers supported while the database checker batches reads.
+func canReadMany(ctx context.Context, checker PermissionChecker, user auth.User, resources []dygo.Resource) ([]bool, error) {
+	actor := dygo.Actor{UserID: user.ID, Email: user.Email, Administrator: user.Administrator}
+	if batch, ok := checker.(interface {
+		CheckReadMany(context.Context, dygo.Actor, []dygo.Resource) ([]bool, error)
+	}); ok {
+		return batch.CheckReadMany(ctx, actor, resources)
+	}
+	allowed := make([]bool, len(resources))
+	for i, resource := range resources {
+		var err error
+		if resource.Kind == dygo.ResourceEntity && resource.App == "" {
+			err = checker.Can(ctx, permissions.Request{Actor: actor, Entity: resource.Name, Action: permissions.ActionRead})
+		} else {
+			err = checker.Authorize(ctx, dygo.PermissionRequest{Actor: actor, Resource: resource, Action: dygo.ActionRead})
+		}
+		if permissions.IsDenied(err) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
-		if canRead {
-			visible[entity.App.Name] = true
-		}
+		allowed[i] = true
 	}
-	return visible, nil
+	return allowed, nil
 }
 
 func writeAPIError(w http.ResponseWriter, err error, detailKey string, detailValue string) {
@@ -989,6 +1026,9 @@ func registerRecordRoutes(router chi.Router, opts Options) {
 	handler := recordHandler{
 		store: opts.Records, activity: opts.Activity, metadata: opts.Metadata,
 		permissions: opts.Permissions, actions: opts.EntityActions, files: opts.Files,
+	}
+	if reader, ok := opts.Metadata.(db.MetadataReader); ok {
+		handler.metadata = reader.ForRecords()
 	}
 	router.Route("/records/{entity}", func(records chi.Router) {
 		records.Use(func(next http.Handler) http.Handler {
@@ -1534,6 +1574,14 @@ func (h recordHandler) storeFor(r *http.Request, entity string, action permissio
 	if !ok {
 		return h.store, nil
 	}
+	meta, resolved := recordEntityMeta(r.Context())
+	if _, concrete := h.metadata.(db.MetadataReader); concrete && resolved && r.Method == http.MethodGet {
+		var err error
+		store, err = store.WithReadMetadata(r.Context(), meta)
+		if err != nil {
+			return nil, err
+		}
+	}
 	user, ok := CurrentUserFromContext(r.Context())
 	if !ok || user.Administrator {
 		return store, nil
@@ -1544,11 +1592,7 @@ func (h recordHandler) storeFor(r *http.Request, entity string, action permissio
 	if !ok {
 		return nil, permissions.Error{Code: permissions.ErrorInternal, Message: "permission scope is unavailable"}
 	}
-	if h.metadata == nil {
-		return nil, permissions.Error{Code: permissions.ErrorInternal, Message: "record metadata is unavailable"}
-	}
-	meta, ok := recordEntityMeta(r.Context())
-	if !ok {
+	if !resolved {
 		return nil, permissions.Error{Code: permissions.ErrorInternal, Message: "record metadata is unavailable"}
 	}
 	actor := permissions.Actor{UserID: user.ID, Email: user.Email}

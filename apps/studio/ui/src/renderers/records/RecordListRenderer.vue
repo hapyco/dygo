@@ -223,6 +223,7 @@ const recordsQuery = useInfiniteQuery({
 const recordPages = computed(() => recordsQuery.data.value?.pages ?? [])
 const rows = computed<RecordData[]>(() => recordPages.value.flatMap((page) => page.data))
 const selectedRecords = computed(() => {
+  if (selectedRecordIDs.value.length === 0) return []
   const ids = new Set(selectedRecordIDs.value)
   return rows.value.filter((row) => {
     if (!row) {

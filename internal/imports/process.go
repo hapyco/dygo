@@ -89,13 +89,7 @@ func (p processPayload) processBatch(ctx context.Context, tx dygo.RecordData, he
 	}
 	p.Actor.Email = stringValue(user["email"])
 	p.Actor.Administrator = user["administrator"] == true
-	rows, err := tx.List(ctx, coreApp, rowEntity, dygo.RecordListParams{
-		Limit: batchSize, Sort: []dygo.RecordSort{{Field: "row-number"}},
-		Filters: []dygo.RecordFilter{
-			{Field: "import", Operator: "eq", Value: p.ImportName},
-			{Field: "row-number", Operator: "gt", Value: strconv.FormatInt(processed, 10)},
-		},
-	})
+	rows, err := tx.List(ctx, coreApp, rowEntity, importRowsAfter(p.ImportName, processed, batchSize))
 	if err != nil {
 		return false, err
 	}

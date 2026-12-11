@@ -124,7 +124,7 @@ func (e Executor) Execute(ctx context.Context, slug string, name string, actor d
 	if e.DB == nil || e.Registry == nil || e.Authorizer == nil {
 		return nil, dygo.ActionError{Code: "internal_error", Message: "Entity action service is unavailable"}
 	}
-	tx, err := e.DB.Begin(ctx)
+	tx, err := db.BeginRecordTx(ctx, e.DB)
 	if err != nil {
 		return nil, dygo.ActionError{Code: "internal_error", Message: "Entity action transaction could not start"}
 	}

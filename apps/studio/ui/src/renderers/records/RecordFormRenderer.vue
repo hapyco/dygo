@@ -77,21 +77,21 @@ const fieldsByName = computed(() => {
 })
 
 const layout = computed(() => resolveFormLayout(props.form, visibleFields.value, props.entityLabel))
-const formLayout = computed(() => layout.value.form)
+const tabs = computed(() => layout.value.form.tabs.map((tab) => ({ ...tab, columns: columnsFor(tab) })))
 const showTabStrip = computed(() => layout.value.showTabStrip)
 
 watch(
-  formLayout,
-  (layout) => {
-    if (!layout.tabs.some((tab) => tab.key === activeTabKey.value)) {
-      activeTabKey.value = layout.tabs[0]?.key ?? ''
+  tabs,
+  (items) => {
+    if (!items.some((tab) => tab.key === activeTabKey.value)) {
+      activeTabKey.value = items[0]?.key ?? ''
     }
   },
   { immediate: true },
 )
 
 const activeTab = computed(() => (
-  formLayout.value.tabs.find((tab) => tab.key === activeTabKey.value) ?? formLayout.value.tabs[0] ?? null
+  tabs.value.find((tab) => tab.key === activeTabKey.value) ?? tabs.value[0] ?? null
 ))
 
 function tabHasErrors(tab: MetadataFormTab): boolean {
@@ -169,7 +169,7 @@ function isReadonlyField(field: MetadataField): boolean {
     v-model="activeTabKey"
     as="form"
     class="record-form-renderer"
-    :class="{ 'record-form-renderer--wide': showTabStrip || (activeTab && columnsFor(activeTab).length > 1) }"
+    :class="{ 'record-form-renderer--wide': showTabStrip || (activeTab && activeTab.columns.length > 1) }"
     :aria-label="`${entityLabel} form`"
   >
     <TabsList
@@ -178,7 +178,7 @@ function isReadonlyField(field: MetadataField): boolean {
       :aria-label="`${entityLabel} sections`"
     >
       <TabsTrigger
-        v-for="tab in formLayout.tabs"
+        v-for="tab in tabs"
         :key="tab.key"
         :value="tab.key"
         class="record-form-renderer__tab"
@@ -199,7 +199,7 @@ function isReadonlyField(field: MetadataField): boolean {
 
     <component
       :is="showTabStrip ? TabsContent : 'div'"
-      v-for="tab in formLayout.tabs"
+      v-for="tab in tabs"
       :value="tab.key"
       :force-mount="true"
       v-show="tab.key === activeTabKey"
@@ -208,10 +208,10 @@ function isReadonlyField(field: MetadataField): boolean {
     >
       <div
         class="record-form-renderer__columns"
-        :style="{ '--form-columns': String(Math.max(columnsFor(tab).length, 1)) }"
+        :style="{ '--form-columns': String(Math.max(tab.columns.length, 1)) }"
       >
         <div
-          v-for="(column, columnIndex) in columnsFor(tab)"
+          v-for="(column, columnIndex) in tab.columns"
           :key="`${tab.key}-${columnIndex}`"
           class="record-form-renderer__column"
         >

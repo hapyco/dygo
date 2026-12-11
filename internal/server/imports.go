@@ -35,7 +35,13 @@ func (h importHandler) status(w http.ResponseWriter, r *http.Request) {
 		writeImportError(w, dygo.ActionError{Code: "invalid_request", Message: "import id must be positive"})
 		return
 	}
-	info, err := h.imports(dygo.Actor{UserID: user.ID, Email: user.Email, Administrator: user.Administrator}).Status(r.Context(), id)
+	imports := h.imports(dygo.Actor{UserID: user.ID, Email: user.Email, Administrator: user.Administrator})
+	var info dygo.ImportInfo
+	if r.URL.Query().Get("summary") == "true" {
+		info, err = dygo.ImportProgress(r.Context(), imports, id)
+	} else {
+		info, err = imports.Status(r.Context(), id)
+	}
 	if err != nil {
 		writeImportError(w, err)
 		return

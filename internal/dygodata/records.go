@@ -114,7 +114,7 @@ func (d RecordData) List(ctx context.Context, appName string, entity string, par
 	if err != nil {
 		return dygo.RecordListResult{}, recordError(err)
 	}
-	result, err := store.ListRecordsByIdentity(ctx, appName, entity, dbRecordListParams(params))
+	result, err := store.ListPageByIdentity(ctx, appName, entity, dbRecordListParams(params))
 	if err != nil {
 		return dygo.RecordListResult{}, recordError(err)
 	}
@@ -273,7 +273,7 @@ func (d RecordData) Transaction(ctx context.Context, fn dygo.RecordTransactionFu
 	if !ok {
 		return dygo.RecordError{Code: dygo.RecordErrorInternal, Message: "record transaction is unavailable"}
 	}
-	tx, err := beginner.Begin(d.context(ctx))
+	tx, err := db.BeginRecordTx(d.context(ctx), beginner)
 	if err != nil {
 		return recordError(db.RecordError{Code: db.RecordErrorInternal, Message: "begin record transaction failed", Err: err})
 	}

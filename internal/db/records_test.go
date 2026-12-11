@@ -407,8 +407,8 @@ func TestRecordStoreGetSingleRecord(t *testing.T) {
 	if record["name"] != "invoice-settings" || record["default-due-days"] != int64(30) {
 		t.Fatalf("GetSingleRecord() = %+v, want singleton settings", record)
 	}
-	if !strings.Contains(queryer.queries[3], `WHERE "name" = $1`) {
-		t.Fatalf("GetSingleRecord() query = %q, want fixed name lookup", queryer.queries[3])
+	if !strings.Contains(queryer.queries[len(queryer.queries)-1], `WHERE "name" = $1`) {
+		t.Fatalf("GetSingleRecord() query = %q, want fixed name lookup", queryer.queries[len(queryer.queries)-1])
 	}
 }
 
@@ -791,14 +791,6 @@ func TestRecordStoreCreateRecordAppliesFetchedFields(t *testing.T) {
 	queryer := newInvoiceRecordQueryer()
 	queryer.rows = append(queryer.rows,
 		newFakeRows(customerFieldRows()),
-		newFakeRows(nil),
-		newFakeRows(nil),
-		newFakeRows([][]any{
-			{int64(101), "acme", now, now, "Acme LLC", "USD"},
-		}),
-		newFakeRows(customerFieldRows()),
-		newFakeRows(nil),
-		newFakeRows(nil),
 		newFakeRows([][]any{
 			{int64(101), "acme", now, now, "Acme LLC", "USD"},
 		}),
@@ -1636,7 +1628,7 @@ func TestRecordStoreMapsDatabaseErrors(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			queryer := newUserRecordQueryer()
-			queryer.queryErrs = append(queryer.queryErrs, nil, nil, nil, &pgconn.PgError{Code: tt.pgCode, ConstraintName: "user_email_key"})
+			queryer.queryErrs = append(queryer.queryErrs, nil, &pgconn.PgError{Code: tt.pgCode, ConstraintName: "user_email_key"})
 
 			_, err := NewRecordStore(queryer).ListRecords(context.Background(), "user", RecordListParams{})
 			assertRecordError(t, err, tt.wantCode, "")
@@ -1971,8 +1963,6 @@ func newUserRecordQueryer() *fakeRecordQueryer {
 		row: meta.row(),
 		rows: []pgx.Rows{
 			newFakeRows(userFieldRows()),
-			newFakeRows(nil),
-			newFakeRows(nil),
 		},
 	}
 }
@@ -1991,8 +1981,6 @@ func newLeadRecordQueryer() *fakeRecordQueryer {
 		row: meta.row(),
 		rows: []pgx.Rows{
 			newFakeRows(leadFieldRows()),
-			newFakeRows(nil),
-			newFakeRows(nil),
 		},
 	}
 }
@@ -2003,8 +1991,6 @@ func newTemplateRecordQueryer() *fakeRecordQueryer {
 		row: meta.row(),
 		rows: []pgx.Rows{
 			newFakeRows(templateFieldRows()),
-			newFakeRows(nil),
-			newFakeRows(nil),
 		},
 	}
 }
@@ -2015,8 +2001,6 @@ func newEventRecordQueryer() *fakeRecordQueryer {
 		row: meta.row(),
 		rows: []pgx.Rows{
 			newFakeRows(eventFieldRows()),
-			newFakeRows(nil),
-			newFakeRows(nil),
 		},
 	}
 }
@@ -2028,8 +2012,6 @@ func newSingleSettingsRecordQueryer() *fakeRecordQueryer {
 		row: meta.row(),
 		rows: []pgx.Rows{
 			newFakeRows(singleSettingsFieldRows()),
-			newFakeRows(nil),
-			newFakeRows(nil),
 			newFakeRows([][]any{
 				{int64(7), "invoice-settings", now, now, int64(30)},
 			}),
@@ -2051,8 +2033,6 @@ func newCollectionRecordQueryer() *fakeRecordQueryer {
 		row: meta.row(),
 		rows: []pgx.Rows{
 			newFakeRows(collectionFieldRows()),
-			newFakeRows(nil),
-			newFakeRows(nil),
 		},
 	}
 }
@@ -2070,8 +2050,6 @@ func newInvoiceRecordQueryer() *fakeRecordQueryer {
 		row: meta.row(),
 		rows: []pgx.Rows{
 			newFakeRows(invoiceFieldRows()),
-			newFakeRows(nil),
-			newFakeRows(nil),
 		},
 	}
 }
@@ -2179,6 +2157,9 @@ func (q *fakeRecordQueryer) Exec(_ context.Context, sql string, args ...any) (pg
 		}
 	}
 	if len(q.execTags) == 0 {
+		if strings.HasPrefix(sql, "INSERT INTO ") {
+			return pgconn.NewCommandTag("INSERT 0 1"), nil
+		}
 		return pgconn.NewCommandTag("DELETE 0"), nil
 	}
 	tag := q.execTags[0]

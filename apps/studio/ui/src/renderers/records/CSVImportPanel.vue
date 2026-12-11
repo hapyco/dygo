@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef } from 'vue'
 
 import { Button } from '@/design'
 import type { MetadataField } from '@/features/metadata/metadata.api'
 import { getImportStatus, startCSVImport, type ImportInfo } from '@/features/records/records.api'
-import { parseCSV, recordsToCSV } from '@/features/records/csv'
+import { encodeCSV, parseCSV } from '@/features/records/csv'
 
 const props = defineProps<{
   entity: string
@@ -16,7 +16,8 @@ const emit = defineEmits<{ close: []; imported: [] }>()
 
 const fileInput = ref<HTMLInputElement | null>(null)
 const headers = ref<string[]>([])
-const sourceRows = ref<string[][]>([])
+// CSV rows are immutable after parsing. Avoid creating a Vue proxy for every cell.
+const sourceRows = shallowRef<string[][]>([])
 const mapping = ref<Record<string, string>>({})
 const rowErrors = ref<Record<number, string[]>>({})
 const progress = ref(0)
@@ -25,6 +26,7 @@ const importResult = ref<ImportInfo | null>(null)
 const duplicate = ref<ImportInfo | null>(null)
 const error = ref('')
 let request: { csv: string, previousImport?: number, key: string } | undefined
+let disposed = false
 let pollTimer: ReturnType<typeof window.setTimeout> | undefined
 const validRows = computed(() => sourceRows.value.slice(1).map((row, index) => ({ row, index: index + 2 })).filter(({ row }) => row.some((value) => value.trim() !== '')))
 
@@ -75,13 +77,15 @@ function validateRows() {
     return
   }
   error.value = ''
-  const required = props.fields.filter((field) => field.required && field.default == null).map((field) => field.name)
+  const columnByField = new Map(headers.value.map((header, column) => [mapping.value[header], column]))
+  const required = props.fields
+    .filter((field) => field.required && field.default == null)
+    .map((field) => ({ name: field.name, column: columnByField.get(field.name) }))
   const errors: Record<number, string[]> = {}
-  validRows.value.forEach(({ row, index }) => {
-    const values = Object.fromEntries(headers.value.map((header, column) => [mapping.value[header], row[column]?.trim() ?? '']))
-    const missing = required.filter((field) => !values[field])
-    if (missing.length > 0) errors[index] = missing.map((field) => `${field} is required`)
-  })
+  for (const { row, index } of validRows.value) {
+    const missing = required.filter(({ column }) => column === undefined || !row[column]?.trim())
+    if (missing.length > 0) errors[index] = missing.map(({ name }) => `${name} is required`)
+  }
   rowErrors.value = errors
 }
 
@@ -93,8 +97,9 @@ async function importRows(previousImport?: number) {
   progress.value = 0
   importResult.value = null
   const columns = headers.value.flatMap((header, index) => mapping.value[header] ? [{ index, key: mapping.value[header] }] : [])
-  const rows = validRows.value.map(({ row }) => Object.fromEntries(columns.map((column) => [column.key, row[column.index]?.trim() ?? ''])))
-  const csv = recordsToCSV(rows, columns.map((column) => ({ key: column.key, label: column.key })))
+  const csv = encodeCSV(validRows.value, columns.map(({ key }) => key), ({ row }, column) => (
+    row[columns[column].index]?.trim() ?? ''
+  ))
   try {
     if (!request || request.csv !== csv || request.previousImport !== previousImport) {
       request = { csv, previousImport, key: crypto.getRandomValues(new Uint32Array(4)).join('-') }
@@ -115,37 +120,42 @@ async function importRows(previousImport?: number) {
 }
 
 async function checkImport(info: ImportInfo) {
+  if (disposed) return
   importing.value = true
   importResult.value = info
   error.value = ''
   try {
-    await pollImport(info.id)
+    const result = await getImportStatus(info.id, 'summary')
+    if (disposed) return
+    importResult.value = result
+    if (duplicate.value) duplicate.value = result
+    const total = result['total-rows']
+    progress.value = total > 0 ? Math.round(result['processed-rows'] / total * 100) : 100
+    if (result.status === 'queued' || result.status === 'running') {
+      pollTimer = window.setTimeout(() => checkImport(result), 1000)
+      return
+    }
+
+    if (result['failed-rows'] > 0) {
+      // TODO(imports): Add a failed-row filter to the SDK and API for large imports.
+      const { rows } = await getImportStatus(result.id)
+      if (disposed) return
+      rowErrors.value = Object.fromEntries((rows ?? []).flatMap((row) => (
+        row.error ? [[row['row-number'] + 1, [row.error]]] : []
+      )))
+    }
+    if (result['succeeded-rows'] > 0) emit('imported')
+    if (result.status === 'succeeded' && !duplicate.value) emit('close')
   } catch {
     error.value = 'Import progress is unavailable.'
-    importing.value = false
-  }
-}
-
-async function pollImport(id: number) {
-  const result = await getImportStatus(id)
-  importResult.value = result
-  if (duplicate.value) duplicate.value = result
-  progress.value = result['total-rows'] > 0 ? Math.round((result['processed-rows'] / result['total-rows']) * 100) : 100
-  rowErrors.value = Object.fromEntries((result.rows ?? []).filter((row) => row.error).map((row) => [row['row-number'] + 1, [row.error ?? 'Record could not be created.']]))
-  if (result.status === 'queued' || result.status === 'running') {
-    await new Promise<void>((resolve) => { pollTimer = window.setTimeout(resolve, 1000) })
-    return pollImport(id)
   }
   importing.value = false
-  if (result['succeeded-rows'] > 0) {
-    emit('imported')
-  }
-  if (result.status === 'succeeded' && !duplicate.value) {
-    emit('close')
-  }
 }
 
-onBeforeUnmount(() => { if (pollTimer) window.clearTimeout(pollTimer) })
+onBeforeUnmount(() => {
+  disposed = true
+  window.clearTimeout(pollTimer)
+})
 </script>
 
 <template>

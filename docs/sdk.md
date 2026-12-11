@@ -152,8 +152,10 @@ return info, nil
 If `info.Replayed` is true, use the original Import. If `info.Duplicate` is
 true, ask the user before repeating the upload. To confirm, pass a fresh
 reader, a new key and `PreviousImportID: info.ID` in `dygo.ImportOptions`.
-Use `call.Imports.Status(ctx, info.ID)` to read the row outcomes. The worker
-can start after the action commits. See [repeat uploads](records.md#repeat-uploads).
+Use `dygo.ImportProgress(ctx, call.Imports, info.ID)` to check the status and
+counters. Use `call.Imports.Status(ctx, info.ID)` to read the row outcomes.
+The worker can start after the action commits.
+See [repeat uploads](records.md#repeat-uploads).
 
 ## Jobs
 

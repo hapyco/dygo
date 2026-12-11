@@ -1,6 +1,17 @@
 export function recordsToCSV(rows: Array<Record<string, unknown>>, columns: Array<{ key: string; label: string; formatValue?: (value: unknown) => string }>): string {
-  const values = [columns.map((column) => column.label), ...rows.map((row) => columns.map((column) => column.formatValue ? column.formatValue(row[column.key]) : String(row[column.key] ?? '')))]
-  return values.map((line) => line.map(csvCell).join(',')).join('\r\n') + '\r\n'
+  return encodeCSV(rows, columns.map((column) => column.label), (row, index) => {
+    const { key, formatValue } = columns[index]
+    return formatValue ? formatValue(row[key]) : String(row[key] ?? '')
+  })
+}
+
+// Encode one line at a time so a mapped upload needs no intermediate Records.
+export function encodeCSV<T>(rows: T[], headers: string[], value: (row: T, index: number) => string): string {
+  const lines = [headers.map(csvCell).join(',')]
+  for (const row of rows) {
+    lines.push(headers.map((_, index) => csvCell(value(row, index))).join(','))
+  }
+  return lines.join('\r\n') + '\r\n'
 }
 
 export function parseCSV(text: string): string[][] {

@@ -11,6 +11,19 @@ type ImportData interface {
 	Status(context.Context, int64) (ImportInfo, error)
 }
 
+// ImportProgress reads the counters without loading individual row outcomes.
+// Existing ImportData implementations can still return a full Status.
+func ImportProgress(ctx context.Context, imports ImportData, id int64) (ImportInfo, error) {
+	if reader, ok := imports.(interface {
+		Progress(context.Context, int64) (ImportInfo, error)
+	}); ok {
+		return reader.Progress(ctx, id)
+	}
+	info, err := imports.Status(ctx, id)
+	info.Rows = nil
+	return info, err
+}
+
 // ImportTarget identifies the Entity that receives new Records.
 type ImportTarget struct {
 	App    string `json:"app"`

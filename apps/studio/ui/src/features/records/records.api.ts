@@ -100,8 +100,9 @@ export async function startCSVImport(app: string, entity: string, file: Blob, id
   return payload.data
 }
 
-export async function getImportStatus(id: number): Promise<ImportInfo> {
-  const payload = await apiRequest<DataEnvelope<ImportInfo>, RecordApiError>(`/api/v1/imports/${id}`, { method: 'GET' }, recordRequestOptions('import_status_failed'))
+export async function getImportStatus(id: number, view: 'summary' | 'full' = 'full'): Promise<ImportInfo> {
+  const query = view === 'summary' ? '?summary=true' : ''
+  const payload = await apiRequest<DataEnvelope<ImportInfo>, RecordApiError>(`/api/v1/imports/${id}${query}`, { method: 'GET' }, recordRequestOptions('import_status_failed'))
   return payload.data
 }
 

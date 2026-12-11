@@ -13,18 +13,7 @@ import (
 // LockRecordsByIdentity returns matching Records ordered by the requested sort and locks them with FOR UPDATE.
 // Callers should invoke this on a transaction and keep the transaction open while using the returned Records.
 func (s RecordStore) LockRecordsByIdentity(ctx context.Context, appName string, entity string, params RecordListParams) (RecordListResult, error) {
-	if err := s.requireQueryer(); err != nil {
-		return RecordListResult{}, err
-	}
-	params, err := normalizeRecordListParams(params)
-	if err != nil {
-		return RecordListResult{}, err
-	}
-	layout, err := s.recordLayoutByIdentity(ctx, appName, entity)
-	if err != nil {
-		return RecordListResult{}, err
-	}
-	return s.listRecordsWithLock(ctx, layout, recordIdentityName(appName, entity), params, true)
+	return s.pageByIdentity(ctx, appName, entity, params, pageForUpdate)
 }
 
 // CountRecordsByIdentity counts matching non-collection Records without applying pagination.

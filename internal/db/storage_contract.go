@@ -66,16 +66,6 @@ func systemRecordFieldByColumn(column string) (systemRecordField, bool) {
 	return systemRecordField{}, false
 }
 
-func systemRecordSelectColumns() []string {
-	columns := []string{}
-	for _, field := range systemRecordFields {
-		if field.Selected {
-			columns = append(columns, field.Column)
-		}
-	}
-	return columns
-}
-
 func isSystemRecordField(name string) bool {
 	_, ok := systemRecordFieldByName(name)
 	return ok

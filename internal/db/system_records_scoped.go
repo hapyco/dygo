@@ -23,31 +23,26 @@ func (w SystemRecordWriter) Scoped(app, reason string) ScopedSystemRecordWriter 
 	return ScopedSystemRecordWriter{writer: w, app: strings.TrimSpace(app), reason: strings.TrimSpace(reason)}
 }
 
-func (w ScopedSystemRecordWriter) prepare(ctx context.Context, entity string) (RecordStore, MetadataEntityMeta, error) {
+func (w ScopedSystemRecordWriter) prepare(entity string) (RecordStore, error) {
 	if w.app == "" || w.reason == "" {
-		return RecordStore{}, MetadataEntityMeta{}, recordError(RecordErrorInvalidRequest, "trusted system Record writer requires App scope and a non-empty reason", nil, nil)
-	}
-	if err := w.writer.store.requireQueryer(); err != nil {
-		return RecordStore{}, MetadataEntityMeta{}, err
-	}
-	meta, err := w.writer.store.metadata.GetEntityMetaByIdentity(ctx, w.app, entity)
-	if err != nil {
-		code := RecordErrorInternal
-		if IsMetadataNotFound(err) {
-			code = RecordErrorNotFound
-		}
-		return RecordStore{}, MetadataEntityMeta{}, recordError(code, "load owned system Entity metadata failed", map[string]any{"app": w.app, "entity": entity}, err)
-	}
-	if meta.App.Name != w.app || !meta.IsSystem {
-		return RecordStore{}, MetadataEntityMeta{}, recordError(RecordErrorInvalidRequest, "trusted system Record writer requires an owned system Entity", map[string]any{"app": w.app, "entity": entity}, nil)
+		return RecordStore{}, recordError(RecordErrorInvalidRequest, "trusted system Record writer requires App scope and a non-empty reason", nil, nil)
 	}
 	store, err := w.writer.mutationStore(w.app, entity, SystemMutationFramework)
-	return store, meta, err
+	// Check ownership on the actual layout used for the mutation.
+	store.systemApp = w.app
+	return store, err
+}
+
+func (s RecordStore) checkSystemOwner(app, entity string, system bool) error {
+	if s.systemApp != "" && (s.systemApp != app || !system) {
+		return recordError(RecordErrorInvalidRequest, "trusted system Record writer requires an owned system Entity", map[string]any{"app": s.systemApp, "entity": entity}, nil)
+	}
+	return nil
 }
 
 // Create creates an owned system Record using framework validation and Activity.
 func (w ScopedSystemRecordWriter) Create(ctx context.Context, entity string, input RecordInput) (Record, error) {
-	store, _, err := w.prepare(ctx, entity)
+	store, err := w.prepare(entity)
 	if err != nil {
 		return nil, err
 	}
@@ -56,7 +51,7 @@ func (w ScopedSystemRecordWriter) Create(ctx context.Context, entity string, inp
 
 // Update updates an owned system Record.
 func (w ScopedSystemRecordWriter) Update(ctx context.Context, entity string, id int64, input RecordInput) (Record, error) {
-	store, _, err := w.prepare(ctx, entity)
+	store, err := w.prepare(entity)
 	if err != nil {
 		return nil, err
 	}
@@ -65,17 +60,29 @@ func (w ScopedSystemRecordWriter) Update(ctx context.Context, entity string, id 
 
 // Delete deletes an owned system Record.
 func (w ScopedSystemRecordWriter) Delete(ctx context.Context, entity string, id int64) error {
-	store, _, err := w.prepare(ctx, entity)
+	store, err := w.prepare(entity)
 	if err != nil {
 		return err
 	}
-	return store.SystemWriter().DeleteByIdentity(WithActivitySystemReason(ctx, w.reason), w.app, entity, id, SystemMutationFramework)
+	return store.DeleteRecordByIdentity(WithActivitySystemReason(ctx, w.reason), w.app, entity, id)
 }
 
 // Upsert matches a unique metadata key and creates or updates an owned system Record.
 func (w ScopedSystemRecordWriter) Upsert(ctx context.Context, entity string, match, input RecordInput) (Record, error) {
-	store, meta, err := w.prepare(ctx, entity)
+	store, err := w.prepare(entity)
 	if err != nil {
+		return nil, err
+	}
+	// Upsert also needs the declared composite constraints to verify its match.
+	meta, err := NewMetadataReader(store.queryer).GetEntityMetaByIdentity(ctx, w.app, entity)
+	if err != nil {
+		code := RecordErrorInternal
+		if IsMetadataNotFound(err) {
+			code = RecordErrorNotFound
+		}
+		return nil, recordError(code, "load owned system Entity metadata failed", map[string]any{"app": w.app, "entity": entity}, err)
+	}
+	if err := store.checkSystemOwner(meta.App.Name, meta.Key, meta.IsSystem); err != nil {
 		return nil, err
 	}
 	match = normalizeRecordInput(match)

@@ -5,12 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-
-	"github.com/hapyco/dygo/internal/entity/schema"
 )
 
 func (s RecordStore) deleteRecordCollections(ctx context.Context, layout recordLayout, parentID int64) error {
-	for _, fieldName := range layout.collectionNames() {
+	for _, fieldName := range layout.collectionNames {
 		collection := layout.Collections[fieldName]
 		sql := fmt.Sprintf(
 			"DELETE FROM %s WHERE %s = $1 AND %s = $2 AND %s = $3",
@@ -34,7 +32,7 @@ func (s RecordStore) loadRecordCollections(ctx context.Context, layout recordLay
 	if err != nil {
 		return nil, err
 	}
-	for _, fieldName := range layout.collectionNames() {
+	for _, fieldName := range layout.collectionNames {
 		if err := s.AuthorizeField(ctx, layout.AppName, layout.Entity, parentID, fieldName, false); err != nil {
 			var denied RecordError
 			if errors.As(err, &denied) && denied.Code == RecordErrorPermissionDenied {
@@ -46,7 +44,7 @@ func (s RecordStore) loadRecordCollections(ctx context.Context, layout recordLay
 		collection := layout.Collections[fieldName]
 		sql := fmt.Sprintf(
 			"SELECT %s FROM %s AS %s WHERE %s = $1 AND %s = $2 AND %s = $3 ORDER BY %s ASC, %s ASC",
-			collection.Layout.selectList(),
+			collection.Layout.projection.selectSQL,
 			quoteIdent(collection.Layout.Table),
 			quoteIdent(recordSelectSourceAlias),
 			quoteIdent(systemColumnParentEntityID),
@@ -66,7 +64,7 @@ func (s RecordStore) loadRecordCollections(ctx context.Context, layout recordLay
 				rows.Close()
 				return nil, recordError(RecordErrorInternal, "read collection row failed", map[string]any{"entity": collection.Layout.Entity, "field": fieldName}, err)
 			}
-			child, err := collection.Layout.recordFromValues(values)
+			child, err := collection.Layout.projection.recordFromValues(values)
 			if err != nil {
 				rows.Close()
 				return nil, err
@@ -87,7 +85,7 @@ func (s RecordStore) saveSubmittedCollections(ctx context.Context, layout record
 	if len(layout.Collections) == 0 {
 		return nil
 	}
-	for _, fieldName := range layout.collectionNames() {
+	for _, fieldName := range layout.collectionNames {
 		raw, ok := input[fieldName]
 		if !ok {
 			continue
@@ -160,7 +158,7 @@ func (s RecordStore) saveCollectionRows(ctx context.Context, collection recordCo
 func (s RecordStore) collectionExistingRows(ctx context.Context, collection recordCollection, parentID int64) (map[int64]Record, error) {
 	sql := fmt.Sprintf(
 		"SELECT %s FROM %s AS %s WHERE %s = $1 AND %s = $2 AND %s = $3",
-		collection.Layout.selectList(),
+		collection.Layout.projection.selectSQL,
 		quoteIdent(collection.Layout.Table),
 		quoteIdent(recordSelectSourceAlias),
 		quoteIdent(systemColumnParentEntityID),
@@ -179,7 +177,7 @@ func (s RecordStore) collectionExistingRows(ctx context.Context, collection reco
 		if err != nil {
 			return nil, recordError(RecordErrorInternal, "read collection row ids failed", map[string]any{"entity": collection.Layout.Entity}, err)
 		}
-		record, err := collection.Layout.recordFromValues(values)
+		record, err := collection.Layout.projection.recordFromValues(values)
 		if err != nil {
 			return nil, err
 		}
@@ -196,46 +194,31 @@ func (s RecordStore) collectionExistingRows(ctx context.Context, collection reco
 }
 
 func (s RecordStore) insertCollectionRow(ctx context.Context, collection recordCollection, parentID int64, row recordCollectionRowInput) error {
-	parentEntityField := collectionSystemMutationField("parent-entity-id", systemColumnParentEntityID)
-	parentRecordField := collectionSystemMutationField("parent-record-id", systemColumnParentRecordID)
-	parentFieldField := collectionSystemMutationField("parent-field-id", systemColumnParentFieldID)
-	ordinalField := collectionSystemMutationField("ordinal", systemColumnOrdinal)
-	for attempt := 0; attempt <= randomNameRetries; attempt++ {
-		mutation, err := s.createMutation(ctx, *collection.Layout, row.Input)
+	layout := *collection.Layout
+	for attempt := 0; ; attempt++ {
+		mutation, err := s.createMutation(ctx, layout, row.Input)
 		if err != nil {
 			return err
 		}
-		mutation.Columns = append(mutation.Columns, systemColumnParentEntityID)
-		mutation.Placeholders = append(mutation.Placeholders, recordPlaceholder(len(mutation.Values)+1, parentEntityField))
-		mutation.Values = append(mutation.Values, collection.ParentEntityID)
-		mutation.Columns = append(mutation.Columns, systemColumnParentRecordID)
-		mutation.Placeholders = append(mutation.Placeholders, recordPlaceholder(len(mutation.Values)+1, parentRecordField))
-		mutation.Values = append(mutation.Values, parentID)
-		mutation.Columns = append(mutation.Columns, systemColumnParentFieldID)
-		mutation.Placeholders = append(mutation.Placeholders, recordPlaceholder(len(mutation.Values)+1, parentFieldField))
-		mutation.Values = append(mutation.Values, collection.Field.ID)
-		mutation.Columns = append(mutation.Columns, systemColumnOrdinal)
-		mutation.Placeholders = append(mutation.Placeholders, recordPlaceholder(len(mutation.Values)+1, ordinalField))
-		mutation.Values = append(mutation.Values, row.Ordinal)
-
-		sql := insertRecordSQL(*collection.Layout, mutation, false)
-		if err := s.withRecordNameAttempt(ctx, *collection.Layout, func(queryer RecordQueryer) error {
-			_, err := queryer.Exec(ctx, sql, mutation.Values...)
-			return err
-		}); err == nil {
+		mutation.addInteger(systemColumnParentEntityID, collection.ParentEntityID)
+		mutation.addInteger(systemColumnParentRecordID, parentID)
+		mutation.addInteger(systemColumnParentFieldID, collection.Field.ID)
+		mutation.addInteger(systemColumnOrdinal, int64(row.Ordinal))
+		tag, err := s.queryer.Exec(ctx, insertRecordSQL(layout, mutation, attempt), mutation.Values...)
+		if err != nil {
+			return classifyRecordDBError(err, layout.Entity)
+		}
+		if tag.RowsAffected() != 0 {
 			return nil
-		} else {
-			err = classifyRecordDBError(err, collection.Layout.Entity)
-			if collection.Layout.Naming.Strategy != schema.NamingStrategyRandom || !isRecordNameCollision(err, *collection.Layout) || attempt == randomNameRetries {
-				return err
-			}
+		}
+		if !layout.retryName(attempt) {
+			return recordError(RecordErrorInternal, "collection row insert returned no rows", map[string]any{"entity": layout.Entity}, nil)
 		}
 	}
-	return recordError(RecordErrorInternal, "collection row insert failed", map[string]any{"entity": collection.Layout.Entity, "field": collection.Field.Name}, nil)
 }
 
 func (s RecordStore) updateCollectionRow(ctx context.Context, collection recordCollection, parentID int64, row recordCollectionRowInput) error {
-	mutation, err := s.writeMutation(ctx, *collection.Layout, row.Input)
+	mutation, err := s.bindInput(ctx, *collection.Layout, row.Input)
 	if err != nil {
 		return err
 	}

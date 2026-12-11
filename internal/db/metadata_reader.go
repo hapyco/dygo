@@ -21,7 +21,8 @@ type MetadataQueryer interface {
 
 // MetadataReader reads persisted Core metadata records from PostgreSQL.
 type MetadataReader struct {
-	queryer MetadataQueryer
+	queryer    MetadataQueryer
+	layoutOnly bool
 }
 
 // MetadataApp is one installed App record exposed through runtime metadata APIs.
@@ -150,6 +151,13 @@ func NewMetadataReader(queryer MetadataQueryer) MetadataReader {
 	return MetadataReader{queryer: queryer}
 }
 
+// ForRecords selects the metadata needed by Record operations. The Studio
+// metadata API and unique-match validation use the complete reader.
+func (r MetadataReader) ForRecords() MetadataReader {
+	r.layoutOnly = true
+	return r
+}
+
 // ListApps returns runtime-visible Apps ordered by name.
 func (r MetadataReader) ListApps(ctx context.Context) ([]MetadataApp, error) {
 	if err := r.requireQueryer(); err != nil {
@@ -238,22 +246,19 @@ ORDER BY a.name, e.key`, args...)
 	return entities, nil
 }
 
-// GetEntityMeta returns complete persisted metadata for one Entity slug.
-func (r MetadataReader) GetEntityMeta(ctx context.Context, slug string) (MetadataEntityMeta, error) {
-	return r.getEntityMeta(ctx, slug, `
-SELECT e.id, e.name, e.key, COALESCE(e.slug, ''), e.label, COALESCE(e.description, ''), COALESCE(e.icon, ''), COALESCE(e.is_single, false), COALESCE(e.is_system, false), COALESCE(e.is_collection, false), COALESCE(e.is_private, false), COALESCE(e.private_owner_field, ''), e.naming, a.name, a.label, to_jsonb(e)->'tree', to_jsonb(e)->'form'
+const entityMetadataSQL = `SELECT e.id, e.name, e.key, COALESCE(e.slug, ''), e.label, COALESCE(e.description, ''), COALESCE(e.icon, ''), COALESCE(e.is_single, false), COALESCE(e.is_system, false), COALESCE(e.is_collection, false), COALESCE(e.is_private, false), COALESCE(e.private_owner_field, ''), e.naming, a.name, a.label, to_jsonb(e)->'tree', to_jsonb(e)->'form'
 FROM "entity" e
 JOIN "app" a ON a.id = e.app_id
-WHERE e.slug = $1 AND NOT e.retired`, slug)
+`
+
+// GetEntityMeta returns complete persisted metadata for one Entity slug.
+func (r MetadataReader) GetEntityMeta(ctx context.Context, slug string) (MetadataEntityMeta, error) {
+	return r.getEntityMeta(ctx, slug, entityMetadataSQL+"WHERE e.slug = $1 AND NOT e.retired", slug)
 }
 
 // GetEntityMetaByIdentity returns complete persisted metadata for one app-scoped Entity identity.
 func (r MetadataReader) GetEntityMetaByIdentity(ctx context.Context, appName string, entity string) (MetadataEntityMeta, error) {
-	return r.getEntityMeta(ctx, appName+"/"+entity, `
-SELECT e.id, e.name, e.key, COALESCE(e.slug, ''), e.label, COALESCE(e.description, ''), COALESCE(e.icon, ''), COALESCE(e.is_single, false), COALESCE(e.is_system, false), COALESCE(e.is_collection, false), COALESCE(e.is_private, false), COALESCE(e.private_owner_field, ''), e.naming, a.name, a.label, to_jsonb(e)->'tree', to_jsonb(e)->'form'
-FROM "entity" e
-JOIN "app" a ON a.id = e.app_id
-WHERE a.name = $1 AND e.key = $2 AND NOT e.retired`, appName, entity)
+	return r.getEntityMeta(ctx, appName+"/"+entity, entityMetadataSQL+"WHERE a.name = $1 AND e.key = $2 AND NOT e.retired", appName, entity)
 }
 
 func (r MetadataReader) getEntityMeta(ctx context.Context, name string, sql string, args ...any) (MetadataEntityMeta, error) {
@@ -275,7 +280,7 @@ func (r MetadataReader) getEntityMeta(ctx context.Context, name string, sql stri
 	}
 	meta.Slug = stringPointerOrNil(slug)
 	meta.Naming = rawJSONOrNil(naming)
-	if len(formJSON) > 0 && string(formJSON) != "null" {
+	if !r.layoutOnly && len(formJSON) > 0 && string(formJSON) != "null" {
 		var form schema.FormLayout
 		if err := json.Unmarshal(formJSON, &form); err != nil {
 			return MetadataEntityMeta{}, fmt.Errorf("decode entity form %q: %w", name, err)
@@ -289,18 +294,18 @@ func (r MetadataReader) getEntityMeta(ctx context.Context, name string, sql stri
 	if err != nil {
 		return MetadataEntityMeta{}, err
 	}
-	indexes, err := r.entityIndexes(ctx, meta.ID)
-	if err != nil {
-		return MetadataEntityMeta{}, err
-	}
-	constraints, err := r.entityConstraints(ctx, meta.ID)
-	if err != nil {
-		return MetadataEntityMeta{}, err
-	}
 	meta.Fields = fields
-	meta.SystemFields = metadataSystemFields()
-	meta.Indexes = indexes
-	meta.Constraints = constraints
+	if !r.layoutOnly {
+		meta.SystemFields = metadataSystemFields()
+		meta.Indexes, err = r.entityIndexes(ctx, meta.ID)
+		if err != nil {
+			return MetadataEntityMeta{}, err
+		}
+		meta.Constraints, err = r.entityConstraints(ctx, meta.ID)
+		if err != nil {
+			return MetadataEntityMeta{}, err
+		}
+	}
 	collections, err := r.entityCollections(ctx, meta, fields)
 	if err != nil {
 		return MetadataEntityMeta{}, err
@@ -390,7 +395,9 @@ func (r MetadataReader) entityFields(ctx context.Context, entityID int64) ([]Met
 		field.Check = rawJSONOrNil(check)
 		field.Fetch = rawJSONOrNil(fetch)
 		field.Options = rawJSONOrNil(options)
-		field.applyTypeBehavior()
+		if !r.layoutOnly {
+			field.applyTypeBehavior()
+		}
 		fields = append(fields, field)
 	}
 	if err := rows.Err(); err != nil {

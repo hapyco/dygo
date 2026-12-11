@@ -134,7 +134,7 @@ func (s RecordStore) withRecordMutation(ctx context.Context, fn func(RecordStore
 	}
 	txStore := s
 	txStore.queryer = tx
-	txStore.metadata = NewMetadataReader(tx)
+	txStore.resolvedLayout = nil
 	record, err := fn(txStore)
 	if err != nil {
 		_ = tx.Rollback(ctx)

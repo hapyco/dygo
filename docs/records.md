@@ -105,7 +105,8 @@ For saved Records and Single Entities, use the existing file upload endpoint.
 Use **Import CSV** in Studio or send a multipart request to
 `POST /api/v1/imports` with `app`, `entity`, and `file`. Start a worker with
 `dygo worker`. The submitter and Administrators can read progress and row
-errors at `GET /api/v1/imports/{id}`.
+errors at `GET /api/v1/imports/{id}`. Use `?summary=true` to check the status
+and counters without loading the rows.
 
 Use unique Field names in the header and up to 50,000 data rows. Supply
 `name` for manual naming. Use Record names for Links. Empty cells omit the

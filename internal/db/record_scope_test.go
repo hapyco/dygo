@@ -67,3 +67,30 @@ func TestRecordScopeCompilesSamePolicyForProposedUpdate(t *testing.T) {
 		t.Fatalf("proposedUpdatePredicate() = %q, want proposed value and shifted actor predicate", predicate)
 	}
 }
+
+func TestPostgresEmptyPagePreservesScopedTotal(t *testing.T) {
+	pool, metadata := auditDatabase(t)
+	syncAuditMetadata(t, pool, metadata)
+	ctx := t.Context()
+	if _, err := pool.Exec(ctx, `INSERT INTO role (name,label) VALUES ('a','A'),('b','B'),('c','C')`); err != nil {
+		t.Fatal(err)
+	}
+	for _, scope := range []RecordScope{
+		{
+			Where: `"_dygo_record"."name" <> $1`, Args: []any{"b"},
+			FieldRead: map[string]string{"label": `"_dygo_record"."name" IN ('a', 'b')`},
+		},
+		{Where: "TRUE", FieldRead: map[string]string{"label": `"_dygo_record"."name" = 'a'`}},
+	} {
+		store := NewRecordStore(pool).WithScope(scope)
+		for offset, count := range map[int]int{0: 1, 50: 0} {
+			result, err := store.ListRecords(ctx, "role", RecordListParams{Offset: offset, Sort: []RecordSort{{Field: "label"}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Total != 1 || result.Count != count {
+				t.Fatalf("offset %d: got count %d, total %d", offset, result.Count, result.Total)
+			}
+		}
+	}
+}

@@ -46,7 +46,7 @@ func (s RecordStore) validateFilteredLinks(ctx context.Context, layout recordLay
 		}
 		unscoped := s
 		unscoped.scope = nil
-		result, err := unscoped.listRecords(ctx, target, target.Entity, RecordListParams{Limit: 1, Filters: filters})
+		result, err := unscoped.readPage(ctx, target, target.Entity, RecordListParams{Limit: 1, Filters: filters}, pageOnly)
 		if err != nil {
 			return err
 		}

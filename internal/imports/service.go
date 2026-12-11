@@ -3,11 +3,11 @@ package imports
 
 import (
 	"context"
-	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 
 	"github.com/hapyco/dygo/internal/db"
@@ -41,7 +41,7 @@ func NewService(conn connection, actor dygo.Actor) dygo.ImportData {
 }
 
 func (s service) Start(ctx context.Context, target dygo.ImportTarget, input io.Reader, options dygo.ImportOptions) (dygo.ImportInfo, error) {
-	tx, err := s.conn.Begin(ctx)
+	tx, err := db.BeginRecordTx(ctx, s.conn)
 	if err != nil {
 		return dygo.ImportInfo{}, importError(err)
 	}
@@ -84,62 +84,9 @@ func (s service) start(ctx context.Context, tx pgx.Tx, target dygo.ImportTarget,
 	if err := permissions.NewChecker(tx).Authorize(ctx, dygo.PermissionRequest{Actor: actor, Resource: dygo.Resource{Kind: dygo.ResourceEntity, App: target.App, Name: target.Entity}, Action: permissions.ActionCreate}); err != nil {
 		return dygo.ImportInfo{}, err
 	}
-	reader := csv.NewReader(input)
-	reader.FieldsPerRecord = -1
-	headers, err := reader.Read()
+	headers, rows, err := readImportCSV(ctx, tx, target, input)
 	if err != nil {
-		return dygo.ImportInfo{}, dygo.ActionError{Code: "invalid_request", Message: "CSV header is required"}
-	}
-	if err := validateHeaders(headers); err != nil {
 		return dygo.ImportInfo{}, err
-	}
-	meta, err := db.NewMetadataReader(tx).GetEntityMetaByIdentity(ctx, target.App, target.Entity)
-	if err != nil {
-		if db.IsMetadataNotFound(err) {
-			return dygo.ImportInfo{}, dygo.ActionError{Code: "invalid_request", Message: "import Entity was not found"}
-		}
-		return dygo.ImportInfo{}, err
-	}
-	if meta.IsPrivate || meta.IsSystem || meta.IsSingle || meta.IsCollection {
-		return dygo.ImportInfo{}, dygo.ActionError{Code: "invalid_request", Message: "this Entity does not support CSV imports"}
-	}
-	fields := db.MetadataFieldsByName(meta)
-	for i, header := range headers {
-		header = strings.TrimSpace(header)
-		headers[i] = header
-		field, ok := db.RecordAddressableFieldByName(fields, header)
-		// Import Rows persist their source values. Never stage credentials or
-		// accept a raw File ID in place of an upload.
-		if !ok || field.WriteOnly || !field.Stored || field.Type == "attachment" || len(field.Fetch) > 0 {
-			return dygo.ImportInfo{}, dygo.ActionError{Code: "invalid_request", Message: "unsupported CSV column", Details: map[string]any{"field": header}}
-		}
-	}
-	rows := make([]json.RawMessage, 0)
-	for len(rows) < maxImportRows {
-		values, readErr := reader.Read()
-		if readErr == io.EOF {
-			break
-		}
-		if readErr != nil {
-			return dygo.ImportInfo{}, dygo.ActionError{Code: "invalid_request", Message: "CSV row is invalid"}
-		}
-		if len(values) != len(headers) {
-			return dygo.ImportInfo{}, dygo.ActionError{Code: "invalid_request", Message: "CSV row does not match the header"}
-		}
-		row := make(map[string]string, len(headers))
-		for i, header := range headers {
-			if values[i] != "" {
-				row[header] = values[i]
-			}
-		}
-		data, err := json.Marshal(row)
-		if err != nil {
-			return dygo.ImportInfo{}, err
-		}
-		rows = append(rows, data)
-	}
-	if _, err := reader.Read(); err != io.EOF {
-		return dygo.ImportInfo{}, dygo.ActionError{Code: "invalid_request", Message: "CSV contains too many rows"}
 	}
 	records := dygodata.NewRecordData(tx, nil).WithAppScope(coreApp).WithActionActor(actor)
 	identity := identifySubmission(actor.UserID, target, headers, rows, options.IdempotencyKey)
@@ -172,19 +119,19 @@ func (s service) start(ctx context.Context, tx pgx.Tx, target dygo.ImportTarget,
 		return dygo.ImportInfo{}, fmt.Errorf("import record id is invalid")
 	}
 	importName := stringValue(importRecord["name"])
-	// Each import can contain 50,000 rows. Keep row bookkeeping silent to avoid
-	// duplicating the header's Activity entry for every row.
-	writer := db.NewRecordStoreWithHookPolicy(tx, db.RecordMutationHooksNone).SystemWriter()
-	for index, data := range rows {
-		_, err := writer.InsertReturningByIdentity(ctx, coreApp, rowEntity, db.RecordInput{
-			"import":     jsonString(importName),
-			"row-number": jsonInt(int64(index + 1)),
+	// One audited header owns the silent staging rows. Only the worker
+	// creates business Records, under the submitting user's permissions.
+	parent := jsonString(importName)
+	err = db.StageSystemRows(ctx, tx, coreApp, rowEntity, len(rows), func(i int) db.RecordInput {
+		return db.RecordInput{
+			"import":     parent,
+			"row-number": jsonInt(int64(i + 1)),
 			"status":     jsonString("queued"),
-			"data":       data,
-		}, db.SystemMutationSilent)
-		if err != nil {
-			return dygo.ImportInfo{}, err
+			"data":       rows[i],
 		}
+	})
+	if err != nil {
+		return dygo.ImportInfo{}, err
 	}
 	payload := processPayload{ImportID: importID, ImportName: importName, Target: target, Actor: actor}
 	jobs, err := dygodata.NewJobDataFromBeginner(tx)
@@ -197,7 +144,7 @@ func (s service) start(ctx context.Context, tx pgx.Tx, target dygo.ImportTarget,
 	return importSummary(importRecord), nil
 }
 
-func (s service) Status(ctx context.Context, id int64) (dygo.ImportInfo, error) {
+func (s service) Progress(ctx context.Context, id int64) (dygo.ImportInfo, error) {
 	if id <= 0 {
 		return dygo.ImportInfo{}, dygo.ActionError{Code: "invalid_request", Message: "import id must be positive"}
 	}
@@ -209,22 +156,43 @@ func (s service) Status(ctx context.Context, id int64) (dygo.ImportInfo, error) 
 	if !s.actor.Administrator && stringValue(record["actor"]) != strings.TrimSpace(s.actor.Email) {
 		return dygo.ImportInfo{}, dygo.ActionError{Code: "permission_denied", Message: "permission denied"}
 	}
-	info := importSummary(record)
-	for offset := 0; ; offset += 2500 {
-		rows, err := records.List(ctx, coreApp, rowEntity, dygo.RecordListParams{
-			Limit: 2500, Offset: offset, Filters: []dygo.RecordFilter{{Field: "import", Operator: "eq", Value: info.Name}}, Sort: []dygo.RecordSort{{Field: "row-number"}},
-		})
+	return importSummary(record), nil
+}
+
+func (s service) Status(ctx context.Context, id int64) (dygo.ImportInfo, error) {
+	info, err := s.Progress(ctx, id)
+	if err != nil {
+		return dygo.ImportInfo{}, err
+	}
+	records := dygodata.NewRecordData(s.conn, nil).AsSystem("read CSV import")
+	const limit = 2500
+	var after int64
+	for {
+		rows, err := records.List(ctx, coreApp, rowEntity, importRowsAfter(info.Name, after, limit))
 		if err != nil {
 			return dygo.ImportInfo{}, err
 		}
 		for _, row := range rows.Records {
-			info.Rows = append(info.Rows, dygo.ImportRowInfo{RowNumber: int(number(row["row-number"])), Status: stringValue(row["status"]), Error: stringValue(row["error"]), RecordID: number(row["record-id"])})
+			after = number(row["row-number"])
+			info.Rows = append(info.Rows, dygo.ImportRowInfo{
+				RowNumber: int(after), Status: stringValue(row["status"]),
+				Error: stringValue(row["error"]), RecordID: number(row["record-id"]),
+			})
 		}
-		if len(rows.Records) < 2500 {
-			break
+		if len(rows.Records) < limit {
+			return info, nil
 		}
 	}
-	return info, nil
+}
+
+func importRowsAfter(name string, after int64, limit int) dygo.RecordListParams {
+	return dygo.RecordListParams{
+		Limit: limit, Sort: []dygo.RecordSort{{Field: "row-number"}},
+		Filters: []dygo.RecordFilter{
+			{Field: "import", Operator: "eq", Value: name},
+			{Field: "row-number", Operator: "gt", Value: strconv.FormatInt(after, 10)},
+		},
+	}
 }
 
 func importSummary(record dygo.Record) dygo.ImportInfo {
@@ -254,21 +222,6 @@ var processJob = dygo.NewTypedJob[processPayload](coreApp, "process-import")
 // RegisterJob registers the durable import processor used by dygo workers.
 func RegisterJob(registry dygo.JobRegistry) error {
 	return processJob.Register(registry, process)
-}
-
-func validateHeaders(headers []string) error {
-	seen := map[string]bool{}
-	for _, header := range headers {
-		header = strings.TrimSpace(header)
-		if header == "" || seen[header] {
-			return dygo.ActionError{Code: "invalid_request", Message: "CSV headers must be unique and non-empty"}
-		}
-		seen[header] = true
-	}
-	if len(headers) == 0 {
-		return dygo.ActionError{Code: "invalid_request", Message: "CSV header is required"}
-	}
-	return nil
 }
 
 func jsonString(value string) json.RawMessage { data, _ := json.Marshal(value); return data }

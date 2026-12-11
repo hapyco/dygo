@@ -3,10 +3,7 @@ package db
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"strings"
-
-	"github.com/hapyco/dygo/internal/entity/fieldtype"
 )
 
 // WithFetchReadScopeResolver binds linked Record reads to the caller's access mode.
@@ -15,8 +12,19 @@ func (s RecordStore) WithFetchReadScopeResolver(resolve func(context.Context, Re
 	return s
 }
 
+type fetchKey struct {
+	table, field, value string
+}
+
+type fetchedLink struct {
+	layout recordLayout
+	record Record
+}
+
 func (s RecordStore) applyFetchedFields(ctx context.Context, layout recordLayout, input RecordInput, base Record) error {
-	// TODO(fetch): cache traversed link records when multiple fetched fields share a path prefix.
+	// Reuse only authorized reads within this input. Hooks, other Records and
+	// later mutations must see fresh permissions and linked values.
+	links := make(map[fetchKey]fetchedLink)
 	for _, field := range layout.Fields {
 		if strings.TrimSpace(field.Fetch.From) == "" {
 			continue
@@ -24,7 +32,7 @@ func (s RecordStore) applyFetchedFields(ctx context.Context, layout recordLayout
 		if !field.Storage || field.WriteOnly || field.Type == "collection" {
 			continue
 		}
-		value, err := s.resolveFetchedField(ctx, layout, input, base, field)
+		value, err := s.resolveFetchedField(ctx, layout, input, base, field, links)
 		if err != nil {
 			return err
 		}
@@ -33,7 +41,7 @@ func (s RecordStore) applyFetchedFields(ctx context.Context, layout recordLayout
 	return nil
 }
 
-func (s RecordStore) resolveFetchedField(ctx context.Context, layout recordLayout, input RecordInput, base Record, destination recordField) (json.RawMessage, error) {
+func (s RecordStore) resolveFetchedField(ctx context.Context, layout recordLayout, input RecordInput, base Record, destination recordField, links map[fetchKey]fetchedLink) (json.RawMessage, error) {
 	segments := strings.Split(strings.TrimSpace(destination.Fetch.From), ".")
 	if len(segments) < 2 {
 		return json.RawMessage("null"), recordError(RecordErrorInternal, "field fetch metadata is invalid", map[string]any{"entity": layout.Entity, "field": destination.Name}, nil)
@@ -42,7 +50,7 @@ func (s RecordStore) resolveFetchedField(ctx context.Context, layout recordLayou
 	currentLayout := layout
 	var currentRecord Record
 	for index, segment := range segments {
-		field, ok := currentLayout.fetchPathField(segment)
+		field, ok := currentLayout.fieldOrName(segment)
 		if !ok {
 			return json.RawMessage("null"), recordError(RecordErrorInternal, "field fetch path is invalid", map[string]any{"entity": layout.Entity, "field": destination.Name, "segment": segment}, nil)
 		}
@@ -57,40 +65,26 @@ func (s RecordStore) resolveFetchedField(ctx context.Context, layout recordLayou
 			raw = fetchRecordValue(currentRecord, field)
 		}
 
-		if index == len(segments)-1 {
-			if rawIsNull(raw) {
-				return json.RawMessage("null"), nil
-			}
-			return raw, nil
-		}
-
 		if rawIsNull(raw) {
 			return json.RawMessage("null"), nil
+		}
+		if index == len(segments)-1 {
+			return raw, nil
 		}
 		if field.Type != "link" {
 			return json.RawMessage("null"), recordError(RecordErrorInternal, "field fetch path segment is not a link", map[string]any{"entity": currentLayout.Entity, "field": field.Name}, nil)
 		}
-		id, err := s.fetchLinkID(ctx, currentLayout, field, raw)
-		if err != nil {
-			return nil, err
+		key := fetchKey{currentLayout.Table, field.Name, string(raw)}
+		link, ok := links[key]
+		if !ok {
+			var err error
+			link, err = s.readFetchedLink(ctx, currentLayout, field, raw)
+			if err != nil {
+				return nil, err
+			}
+			links[key] = link
 		}
-		if id == 0 {
-			return json.RawMessage("null"), nil
-		}
-		targetLayout, err := s.fetchTargetLayout(ctx, currentLayout, field)
-		if err != nil {
-			return nil, err
-		}
-		read, err := s.fetchTargetStore(ctx, targetLayout)
-		if err != nil {
-			return nil, err
-		}
-		record, err := read.getRecordWithLayout(ctx, targetLayout, id)
-		if err != nil {
-			return nil, err
-		}
-		currentLayout = targetLayout
-		currentRecord = record
+		currentLayout, currentRecord = link.layout, link.record
 	}
 	return json.RawMessage("null"), nil
 }
@@ -112,16 +106,6 @@ func (s RecordStore) fetchTargetStore(ctx context.Context, target recordLayout) 
 		return RecordStore{}, err
 	}
 	return s.WithScope(scope), nil
-}
-
-func (l recordLayout) fetchPathField(name string) (recordField, bool) {
-	if field, ok := l.FieldByName[name]; ok {
-		return field, true
-	}
-	if name == systemFieldName {
-		return recordField{Name: systemFieldName, Type: "text", Column: systemColumnName, Storage: true, Nameable: true, ValueKind: fieldtype.ValueString, SystemName: true}, true
-	}
-	return recordField{}, false
 }
 
 func fetchInputValue(field recordField, input RecordInput, base Record) json.RawMessage {
@@ -146,19 +130,29 @@ func fetchRecordValue(record Record, field recordField) json.RawMessage {
 	return raw
 }
 
-func (s RecordStore) fetchLinkID(ctx context.Context, layout recordLayout, field recordField, raw json.RawMessage) (int64, error) {
-	value, err := s.linkValueCodec().storageValue(ctx, layout, field, raw)
+func (s RecordStore) readFetchedLink(ctx context.Context, source recordLayout, field recordField, raw json.RawMessage) (fetchedLink, error) {
+	codec := s.linkValueCodec()
+	name, err := codec.nameFromRaw(ctx, source, field, raw)
 	if err != nil {
-		return 0, err
+		return fetchedLink{}, err
 	}
-	if value == nil {
-		return 0, nil
+	id, err := codec.idByName(ctx, source, field, name)
+	if err != nil {
+		return fetchedLink{}, err
 	}
-	id, ok := value.(int64)
-	if !ok {
-		return 0, recordError(RecordErrorInternal, "link field storage value is invalid", map[string]any{"entity": layout.Entity, "field": field.Name, "type": fmt.Sprintf("%T", value)}, nil)
+	target, err := s.fetchTargetLayout(ctx, source, field)
+	if err != nil {
+		return fetchedLink{}, err
 	}
-	return id, nil
+	read, err := s.fetchTargetStore(ctx, target)
+	if err != nil {
+		return fetchedLink{}, err
+	}
+	record, err := read.getRecordWithLayout(ctx, target, id)
+	if err != nil {
+		return fetchedLink{}, err
+	}
+	return fetchedLink{layout: target, record: record}, nil
 }
 
 func (s RecordStore) fetchTargetLayout(ctx context.Context, layout recordLayout, field recordField) (recordLayout, error) {

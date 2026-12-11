@@ -10,16 +10,15 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-type linkValueCodec struct {
-	queryer RecordQueryer
-}
+type linkTarget struct{ table, name string }
 
-func newLinkValueCodec(queryer RecordQueryer) linkValueCodec {
-	return linkValueCodec{queryer: queryer}
+type linkValueCodec struct {
+	queryer      RecordQueryer
+	stagingLinks map[linkTarget]int64
 }
 
 func (s RecordStore) linkValueCodec() linkValueCodec {
-	return newLinkValueCodec(s.queryer)
+	return linkValueCodec{queryer: s.queryer, stagingLinks: s.stagingLinks}
 }
 
 func (c linkValueCodec) storageValue(ctx context.Context, layout recordLayout, field recordField, raw json.RawMessage) (any, error) {
@@ -63,6 +62,10 @@ func (c linkValueCodec) idByName(ctx context.Context, layout recordLayout, field
 	if !ok {
 		return 0, recordError(RecordErrorInternal, "link field target metadata is invalid", map[string]any{"entity": layout.Entity, "field": field.Name}, nil)
 	}
+	key := linkTarget{targetTable, name}
+	if id, ok := c.stagingLinks[key]; ok {
+		return id, nil
+	}
 	var id int64
 	err := c.queryer.QueryRow(ctx, fmt.Sprintf("SELECT %s FROM %s WHERE %s = $1", quoteIdent("id"), quoteIdent(targetTable), quoteIdent("name")), name).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -70,6 +73,9 @@ func (c linkValueCodec) idByName(ctx context.Context, layout recordLayout, field
 	}
 	if err != nil {
 		return 0, classifyRecordDBError(err, field.Options.Entity)
+	}
+	if c.stagingLinks != nil {
+		c.stagingLinks[key] = id
 	}
 	return id, nil
 }
