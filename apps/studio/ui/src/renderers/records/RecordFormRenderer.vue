@@ -121,6 +121,11 @@ function attachmentUpload(field: MetadataField) {
   return async (file: File) => String((await uploadRecordFile(props.appName, props.entityKey, id, field.name, file)).id)
 }
 
+function attachmentValue(field: MetadataField): string | File {
+  const value = props.modelValue[field.name]
+  return value instanceof File ? value : textValue(value)
+}
+
 function relatedEntityRoute(field: MetadataField): string {
   const options = linkOptions(field)
   if (!options) {
@@ -339,7 +344,9 @@ function isReadonlyField(field: MetadataField): boolean {
                   v-else-if="field.type === 'attachment'"
                   :id="fieldId(field)"
                   :label="recordFieldLabel(field)"
-                  :model-value="textValue(modelValue[field.name])"
+                  :model-value="attachmentValue(field)"
+                  :required="field.required"
+                  :allow-selection="mode === 'new'"
                   :upload="attachmentUpload(field)"
                   :disabled="disabled"
                   :readonly="isReadonlyField(field)"

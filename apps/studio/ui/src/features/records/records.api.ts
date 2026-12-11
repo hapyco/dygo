@@ -126,10 +126,19 @@ export async function getSingleRecord(entity: string, options: RequestOptions = 
 }
 
 export async function createRecord(entity: string, data: RecordData): Promise<RecordData> {
+  let files: FormData | undefined
+  const fields = { ...data }
+  for (const [name, value] of Object.entries(data)) {
+    if (!(value instanceof File)) continue
+    files ??= new FormData()
+    files.append(name, value)
+    delete fields[name]
+  }
+  files?.append('data', JSON.stringify(fields))
   const payload = await apiRequest<DataEnvelope<RecordData>, RecordApiError>(`/api/v1/records/${encodeURIComponent(entity)}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ data }),
+    headers: files ? undefined : { 'Content-Type': 'application/json' },
+    body: files ?? JSON.stringify({ data }),
   }, recordRequestOptions('record_create_failed'))
 
   return payload.data

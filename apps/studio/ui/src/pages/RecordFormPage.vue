@@ -595,7 +595,7 @@ function buildSubmitPayload(): RecordData {
     // Format naming resolves tokens before insertion and still needs their input.
     const namingInput = entityMeta.value?.naming?.strategy === 'format'
       && entityMeta.value.naming.format?.includes(`{${field.name}}`)
-    if (isNew.value && field.name !== 'name' && field.stored && field.default !== undefined
+    if (isNew.value && field.name !== 'name' && field.stored && field.default !== undefined && field.type !== 'attachment'
       && !(field.required && field.default === null)
       && field.type !== 'collection' && !namingInput
       && draftValuesEqual(draft.value[field.name], baseline.value[field.name])) {
@@ -613,6 +613,11 @@ function buildSubmitPayload(): RecordData {
 }
 
 function convertSubmitValue(field: MetadataField, value: unknown, errors: Record<string, string>): ConvertedValue {
+  if (isNew.value && field.type === 'attachment') {
+    if (value instanceof File) return { value }
+    if (field.required) errors[field.name] = 'Choose a file.'
+    return { skip: true }
+  }
   if (editorForField(field) === 'collection') {
     return collectionSubmitValue(field, value, errors)
   }

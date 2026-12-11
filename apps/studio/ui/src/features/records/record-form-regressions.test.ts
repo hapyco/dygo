@@ -106,6 +106,18 @@ test('attachment upload uses saved normal and Single Record identities, never un
   }
 })
 
+test('new required attachments accept a selected file and reject an empty value', () => {
+  const { scope } = setupFunctions(formPath, ['convertSubmitValue'], {
+    isNew: { value: true }, File,
+  })
+  const field = { name: 'document', type: 'attachment', required: true }
+  const errors: Record<string, string> = {}
+  assert.deepEqual(plain(scope.convertSubmitValue(field, '', errors)), { skip: true })
+  assert.equal(errors.document, 'Choose a file.')
+  const file = new File(['contents'], 'document.txt', { type: 'text/plain' })
+  assert.equal(scope.convertSubmitValue(field, file, {}).value, file)
+})
+
 function createScope(replace: (target: unknown) => Promise<unknown>, mutate: () => Promise<unknown>) {
   const { scope, source } = setupFunctions(formPath, ['saveRecord', 'openCreatedRecord'], {
     computed: (get: () => unknown) => ({ get value() { return get() } }),

@@ -1,24 +1,27 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 
-import { Button } from '@/design'
+import { Button, Field } from '@dygo/ui'
 
 const props = withDefaults(defineProps<{
   id: string
   label: string
-  modelValue: string
+  modelValue: string | File
+  required?: boolean
   disabled?: boolean
   readonly?: boolean
   error?: string
   upload?: (file: File) => Promise<string>
+  allowSelection?: boolean
 }>(), {
   disabled: false,
   readonly: false,
   error: '',
+  allowSelection: false,
 })
 
 const emit = defineEmits<{
-  'update:modelValue': [value: string]
+  'update:modelValue': [value: string | File]
 }>()
 
 const input = ref<HTMLInputElement | null>(null)
@@ -30,8 +33,14 @@ function selectFile() {
 }
 
 async function fileSelected(event: Event) {
-  const file = (event.target as HTMLInputElement).files?.[0]
+  const target = event.target as HTMLInputElement
+  const file = target.files?.[0]
   if (!file) return
+  target.value = ''
+  if (props.allowSelection) {
+    emit('update:modelValue', file)
+    return
+  }
   selecting.value = true
   uploadError.value = ''
   try {
@@ -43,43 +52,43 @@ async function fileSelected(event: Event) {
     selecting.value = false
   }
 }
-
-function clearValue() {
-  emit('update:modelValue', '')
-}
 </script>
 
 <template>
-  <div class="attachment-editor">
-    <label class="attachment-editor__label" :for="id">{{ label }}</label>
-    <div class="attachment-editor__row">
-      <input
-        :id="id"
-        ref="input"
-        class="attachment-editor__file"
-        type="file"
-        :disabled="disabled || readonly"
-        @change="fileSelected"
-      />
-      <Button type="button" variant="secondary" size="sm" :disabled="disabled || readonly || !upload" :loading="selecting" @click="selectFile">
-        Choose file
-      </Button>
-      <Button v-if="modelValue" type="button" variant="ghost" size="sm" :disabled="disabled || readonly" @click="clearValue">
-        Clear
-      </Button>
-    </div>
-    <p v-if="modelValue" class="attachment-editor__value"><a :href="`/api/v1/files/${encodeURIComponent(modelValue)}`">Download</a></p>
-    <p class="attachment-editor__hint">{{ upload ? 'Upload a private file.' : 'Save the Record before uploading.' }}</p>
-    <p v-if="error || uploadError" class="attachment-editor__error" role="alert">{{ error || uploadError }}</p>
-  </div>
+  <Field :id="id" :label="label" :required="required" :error="error || uploadError" :disabled="disabled" :readonly="readonly">
+    <template #default="{ invalid, describedBy }">
+      <div class="attachment-editor__row">
+        <input
+          :id="id"
+          ref="input"
+          type="file"
+          hidden
+          :disabled="disabled || readonly || (!upload && !allowSelection)"
+          @change="fileSelected"
+        />
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          :aria-invalid="invalid"
+          :aria-describedby="describedBy"
+          :disabled="disabled || readonly || (!upload && !allowSelection)"
+          :loading="selecting"
+          @click="selectFile"
+        >
+          Choose file
+        </Button>
+        <Button v-if="modelValue" type="button" variant="ghost" size="sm" :disabled="disabled || readonly" @click="emit('update:modelValue', '')">
+          Clear
+        </Button>
+      </div>
+      <p v-if="typeof modelValue !== 'string'" class="attachment-editor__value">{{ modelValue.name }}</p>
+      <a v-else-if="modelValue" class="attachment-editor__value" :href="`/api/v1/files/${encodeURIComponent(modelValue)}`">Download</a>
+    </template>
+  </Field>
 </template>
 
 <style scoped>
-.attachment-editor { display: grid; gap: 6px; }
-.attachment-editor__label { color: var(--studio-text); font-size: 13px; font-weight: 600; }
 .attachment-editor__row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.attachment-editor__file { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 .attachment-editor__value { margin: 0; color: var(--studio-text); font-size: 13px; overflow-wrap: anywhere; }
-.attachment-editor__hint { margin: 0; color: var(--studio-text-muted); font-size: 12px; }
-.attachment-editor__error { margin: 0; color: var(--studio-danger); font-size: 12px; }
 </style>

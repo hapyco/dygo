@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -137,7 +138,7 @@ func NewRouter(options ...Options) http.Handler {
 			registerPageRoutes(protected, opts.Pages, opts.Permissions)
 			registerNotificationRoutes(protected, opts.Notifications)
 			registerStudioStateRoutes(protected, opts.StudioState)
-			registerRecordRoutes(protected, opts.Records, opts.Activity, opts.Metadata, opts.Permissions, opts.EntityActions)
+			registerRecordRoutes(protected, opts)
 			registerFileRoutes(protected, opts.Files)
 			registerImportRoutes(protected, opts.Imports)
 		})
@@ -219,7 +220,7 @@ func Serve(ctx context.Context, options Options) error {
 			if blobErr != nil {
 				return fmt.Errorf("configure file storage: %w", blobErr)
 			}
-			options.Files = filedata.NewService(pool, blobs, dygodata.NewJobData(jobs), checker)
+			options.Files = filedata.NewService(pool, blobs, dygodata.NewJobData(jobs), checker, options.RecordHooks)
 		}
 		if options.Imports == nil {
 			options.Imports = importsvc.NewService(pool, dygodata.NewJobData(jobs), checker)
@@ -959,6 +960,7 @@ func writeAPIError(w http.ResponseWriter, err error, detailKey string, detailVal
 }
 
 type recordHandler struct {
+	files       dygo.FileData
 	store       RecordStore
 	activity    ActivityStore
 	metadata    MetadataStore
@@ -968,8 +970,11 @@ type recordHandler struct {
 
 type recordEntityMetaContextKey struct{}
 
-func registerRecordRoutes(router chi.Router, store RecordStore, activity ActivityStore, metadata MetadataStore, checker PermissionChecker, actions EntityActionExecutor) {
-	handler := recordHandler{store: store, activity: activity, metadata: metadata, permissions: checker, actions: actions}
+func registerRecordRoutes(router chi.Router, opts Options) {
+	handler := recordHandler{
+		store: opts.Records, activity: opts.Activity, metadata: opts.Metadata,
+		permissions: opts.Permissions, actions: opts.EntityActions, files: opts.Files,
+	}
 	router.Route("/records/{entity}", func(records chi.Router) {
 		records.Use(func(next http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1231,10 +1236,20 @@ func (h recordHandler) createRecord(w http.ResponseWriter, r *http.Request) {
 	if !h.authorize(w, r, entity, permissions.ActionCreate, 0) {
 		return
 	}
+	if mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mediaType == "multipart/form-data" {
+		h.createWithAttachments(w, r)
+		return
+	}
 	input, err := decodeRecordInput(r)
 	if err != nil {
 		writeRecordError(w, err)
 		return
+	}
+	if meta, ok := recordEntityMeta(r.Context()); ok {
+		if err := filedata.ValidateCreateInput(meta, dygo.RecordInput(input)); err != nil {
+			writeFileError(w, err)
+			return
+		}
 	}
 	store, err := h.storeFor(r, entity, permissions.ActionCreate)
 	if err != nil {
@@ -1516,13 +1531,16 @@ func (h recordHandler) storeFor(r *http.Request, entity string, action permissio
 	if !ok {
 		return nil, permissions.Error{Code: permissions.ErrorInternal, Message: "record metadata is unavailable"}
 	}
-	scope, err := scoper.RecordScope(r.Context(), permissions.Request{Actor: permissions.Actor{UserID: user.ID, Email: user.Email}, Resource: permissions.Resource{Kind: permissions.ResourceEntity, App: meta.App.Name, Name: meta.Key}, Action: action})
+	actor := permissions.Actor{UserID: user.ID, Email: user.Email}
+	resource := permissions.Resource{Kind: permissions.ResourceEntity, App: meta.App.Name, Name: meta.Key}
+	scope, err := scoper.RecordScope(r.Context(), permissions.Request{Actor: actor, Resource: resource, Action: action})
 	if err != nil {
 		return nil, err
 	}
 	store = store.WithScope(db.RecordScope{Where: scope.Where, Args: scope.Args, FieldRead: scope.FieldRead, FieldWrite: scope.FieldWrite})
+	store = store.WithFetchReadScopeResolver(permissions.RecordReadScopeResolver(actor))
 	if action != permissions.ActionRead && meta.Tree != nil {
-		read, err := scoper.RecordScope(r.Context(), permissions.Request{Actor: permissions.Actor{UserID: user.ID, Email: user.Email}, Resource: permissions.Resource{Kind: permissions.ResourceEntity, App: meta.App.Name, Name: meta.Key}, Action: permissions.ActionRead})
+		read, err := scoper.RecordScope(r.Context(), permissions.Request{Actor: actor, Resource: resource, Action: permissions.ActionRead})
 		if err != nil {
 			return nil, err
 		}

@@ -116,6 +116,19 @@ destructive.
 `FileData` uploads, attaches, opens, and removes private files. `TimelineData`
 adds append-only comments and events to Core Activity.
 
+Use `dygo.CreateWithAttachments` in an Entity action to create a Record with
+[top-level attachments](records.md#create-a-record-with-attachments). Supply
+one upload per Field and leave `FileUpload.Target` empty. The action actor
+needs permission to create the Record and write the Fields. The uploads
+follow the action transaction, including rollback.
+
+```go
+record, err := dygo.CreateWithAttachments(ctx, call.Files, "expenses", "receipt",
+    dygo.RecordInput{"name": json.RawMessage(`"R-100"`)},
+    map[string]dygo.FileUpload{"document": upload},
+)
+```
+
 ## Jobs
 
 Generated Job files expose one `Run` function:

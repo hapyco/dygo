@@ -2,6 +2,7 @@ package files
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -37,24 +38,24 @@ func (s LocalBlobStore) Put(_ context.Context, key string, reader io.Reader, siz
 	if path == "" {
 		return fmt.Errorf("invalid file storage key")
 	}
-	if size > maxFileSize {
+	if size > MaxFileSize {
 		return fmt.Errorf("file is too large")
 	}
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
-	defer file.Close()
 	written, err := io.Copy(file, reader)
-	if err != nil {
-		_ = os.Remove(path)
-		return err
+	if err == nil && (written > MaxFileSize || (size >= 0 && written != size)) {
+		err = fmt.Errorf("file size does not match upload")
 	}
-	if written > maxFileSize || (size >= 0 && written != size) {
-		_ = os.Remove(path)
-		return fmt.Errorf("file size does not match upload")
+	if err == nil {
+		err = file.Sync()
 	}
-	return file.Sync()
+	if err = errors.Join(err, file.Close()); err != nil {
+		return errors.Join(err, os.Remove(path))
+	}
+	return nil
 }
 
 func (s LocalBlobStore) Open(_ context.Context, key string) (io.ReadCloser, error) {

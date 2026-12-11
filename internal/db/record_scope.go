@@ -24,6 +24,7 @@ var placeholderPattern = regexp.MustCompile(`\$([0-9]+)`)
 // WithScope returns a Record store constrained by scope.
 func (s RecordStore) WithScope(scope RecordScope) RecordStore {
 	s.scope = &scope
+	s.requireFetchReadScope = true
 	return s
 }
 

@@ -143,7 +143,7 @@ func (s Service) start(ctx context.Context, actor dygo.Actor, target Target, inp
 		return Info{}, dygo.ActionError{Code: "invalid_request", Message: "CSV contains too many rows"}
 	}
 	headersJSON, _ := json.Marshal(headers)
-	inputRecord := db.RecordInput{
+	inputRecord := dygo.RecordInput{
 		"app":            jsonString(target.App),
 		"entity":         jsonString(target.Entity),
 		"status":         jsonString("queued"),
@@ -154,7 +154,8 @@ func (s Service) start(ctx context.Context, actor dygo.Actor, target Target, inp
 		"succeeded-rows": jsonInt(0),
 		"failed-rows":    jsonInt(0),
 	}
-	importRecord, err := s.store.SystemWriter().InsertReturningByIdentity(ctx, coreApp, importEntity, inputRecord, db.SystemMutationSilent)
+	records := dygodata.NewRecordData(s.queryer, nil).WithAppScope(coreApp).WithActionActor(actor)
+	importRecord, err := records.System("start CSV import").Create(ctx, importEntity, inputRecord)
 	if err != nil {
 		return Info{}, err
 	}
@@ -163,6 +164,8 @@ func (s Service) start(ctx context.Context, actor dygo.Actor, target Target, inp
 		return Info{}, fmt.Errorf("import record id is invalid")
 	}
 	importName := stringValue(importRecord["name"])
+	// Each import can contain 50,000 rows. Keep row bookkeeping silent to avoid
+	// duplicating the header's Activity entry for every row.
 	for index, row := range rows {
 		data, _ := json.Marshal(row)
 		_, err := s.store.SystemWriter().InsertReturningByIdentity(ctx, coreApp, rowEntity, db.RecordInput{

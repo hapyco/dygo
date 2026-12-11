@@ -10,26 +10,24 @@ type privateOwnerAccessContextKey struct{}
 
 // WithPrivateOwnerAccess marks a RecordData operation that has already bound
 // the authenticated actor to the private Entity owner scope.
-func WithPrivateOwnerAccess(ctx context.Context) context.Context {
+func WithPrivateOwnerAccess(ctx context.Context, ownerID int64) context.Context {
 	if ctx == nil {
 		return nil
 	}
-	return context.WithValue(ctx, privateOwnerAccessContextKey{}, true)
+	return context.WithValue(ctx, privateOwnerAccessContextKey{}, ownerID)
 }
 
-func privateOwnerAccessFromContext(ctx context.Context) bool {
+func privateOwnerID(ctx context.Context) int64 {
 	if ctx == nil {
-		return false
+		return 0
 	}
-	allowed, _ := ctx.Value(privateOwnerAccessContextKey{}).(bool)
-	return allowed
+	id, _ := ctx.Value(privateOwnerAccessContextKey{}).(int64)
+	return id
 }
 
 func privateRecordLayout(ctx context.Context, meta MetadataEntityMeta) (recordLayout, error) {
-	if meta.IsPrivate {
-		if !privateOwnerAccessFromContext(ctx) {
-			return recordLayout{}, recordError(RecordErrorPermissionDenied, "private Entity requires its owner-scoped service", nil, nil)
-		}
+	if meta.IsPrivate && privateOwnerID(ctx) <= 0 {
+		return recordLayout{}, recordError(RecordErrorPermissionDenied, "private Entity requires its owner-scoped service", nil, nil)
 	}
 	return newRecordLayout(meta)
 }
@@ -37,21 +35,25 @@ func privateRecordLayout(ctx context.Context, meta MetadataEntityMeta) (recordLa
 // WithPrivateOwnerScope returns a RecordStore constrained to one owner's
 // private Entity Records. The metadata contract supplies the owner Link field;
 // callers do not need to duplicate table or column naming rules.
-func (s RecordStore) WithPrivateOwnerScope(ctx context.Context, appName string, entity string, ownerID int64) (RecordStore, error) {
+func (s RecordStore) WithPrivateOwnerScope(ctx context.Context, appName string, entity string) (RecordStore, error) {
 	layout, err := s.recordLayoutByIdentity(ctx, appName, entity)
 	if err != nil {
 		return RecordStore{}, err
 	}
+	return s.withPrivateOwnerScope(ctx, layout)
+}
+
+func (s RecordStore) withPrivateOwnerScope(ctx context.Context, layout recordLayout) (RecordStore, error) {
 	if !layout.IsPrivate || strings.TrimSpace(layout.PrivateOwnerField) == "" {
-		return RecordStore{}, recordError(RecordErrorPermissionDenied, "Entity is not configured for private owner access", map[string]any{"entity": entity}, nil)
+		return RecordStore{}, recordError(RecordErrorPermissionDenied, "Entity is not configured for private owner access", map[string]any{"entity": layout.Entity}, nil)
 	}
 	ownerField, ok := layout.FieldByName[layout.PrivateOwnerField]
 	if !ok || ownerField.Type != "link" || ownerField.Column == "" {
-		return RecordStore{}, recordError(RecordErrorInternal, "private owner field metadata is invalid", map[string]any{"entity": entity, "field": layout.PrivateOwnerField}, nil)
+		return RecordStore{}, recordError(RecordErrorInternal, "private owner field metadata is invalid", map[string]any{"entity": layout.Entity, "field": layout.PrivateOwnerField}, nil)
 	}
 	return s.WithScope(RecordScope{
 		Where: fmt.Sprintf("%s = $1", quoteIdent(recordSelectSourceAlias)+"."+quoteIdent(ownerField.Column)),
-		Args:  []any{ownerID},
+		Args:  []any{privateOwnerID(ctx)},
 	}), nil
 }
 

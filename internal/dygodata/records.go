@@ -61,7 +61,8 @@ func (d RecordData) scopedStore(ctx context.Context, appName string, entity stri
 		if d.actor == nil || d.actor.UserID <= 0 {
 			return db.RecordStore{}, db.RecordError{Code: db.RecordErrorPermissionDenied, Message: "private Record access requires an authenticated owner"}
 		}
-		return store.WithPrivateOwnerScope(ctx, appName, entity, d.actor.UserID)
+		store = store.WithFetchReadScopeResolver(permissions.RecordReadScopeResolver(*d.actor))
+		return store.WithPrivateOwnerScope(ctx, appName, entity)
 	}
 	if d.actor == nil || d.actor.Administrator {
 		return store, nil
@@ -71,10 +72,11 @@ func (d RecordData) scopedStore(ctx context.Context, appName string, entity stri
 		return db.RecordStore{}, err
 	}
 	store = store.WithScope(db.RecordScope{Where: scope.Where, Args: scope.Args, FieldRead: scope.FieldRead, FieldWrite: scope.FieldWrite})
+	readScope := permissions.RecordReadScopeResolver(*d.actor)
+	store = store.WithFetchReadScopeResolver(readScope)
 	if action != permissions.ActionRead {
 		store = store.WithTreeReadScopeResolver(func(ctx context.Context, queryer db.RecordQueryer) (db.RecordScope, error) {
-			read, err := permissions.NewChecker(queryer).RecordScope(ctx, permissions.Request{Actor: *d.actor, Resource: dygo.Resource{Kind: dygo.ResourceEntity, App: appName, Name: entity}, Action: permissions.ActionRead})
-			return db.RecordScope{Where: read.Where, Args: read.Args, FieldRead: read.FieldRead}, err
+			return readScope(ctx, queryer, appName, entity)
 		})
 	}
 	return store, nil
@@ -101,7 +103,7 @@ func (d RecordData) context(ctx context.Context) context.Context {
 	}
 	ctx = db.WithActivitySystemReason(ctx, d.systemReason)
 	if d.privateMode {
-		ctx = db.WithPrivateOwnerAccess(ctx)
+		ctx = db.WithPrivateOwnerAccess(ctx, d.actor.UserID)
 	}
 	return recordsecret.WithOperation(ctx)
 }

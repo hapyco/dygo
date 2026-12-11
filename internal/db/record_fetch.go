@@ -9,6 +9,12 @@ import (
 	"github.com/hapyco/dygo/internal/entity/fieldtype"
 )
 
+// WithFetchReadScopeResolver binds linked Record reads to the caller's access mode.
+func (s RecordStore) WithFetchReadScopeResolver(resolve func(context.Context, RecordQueryer, string, string) (RecordScope, error)) RecordStore {
+	s.fetchReadScopeResolver = resolve
+	return s
+}
+
 func (s RecordStore) applyFetchedFields(ctx context.Context, layout recordLayout, input RecordInput, base Record) error {
 	// TODO(fetch): cache traversed link records when multiple fetched fields share a path prefix.
 	for _, field := range layout.Fields {
@@ -45,6 +51,9 @@ func (s RecordStore) resolveFetchedField(ctx context.Context, layout recordLayou
 		if index == 0 {
 			raw = fetchInputValue(field, input, base)
 		} else {
+			if _, ok := currentRecord[field.Name]; !ok {
+				return nil, recordError(RecordErrorPermissionDenied, "fetched field is not readable", map[string]any{"entity": currentLayout.Entity, "field": field.Name}, nil)
+			}
 			raw = fetchRecordValue(currentRecord, field)
 		}
 
@@ -72,7 +81,11 @@ func (s RecordStore) resolveFetchedField(ctx context.Context, layout recordLayou
 		if err != nil {
 			return nil, err
 		}
-		record, err := s.getRecordWithLayout(ctx, targetLayout, id)
+		read, err := s.fetchTargetStore(ctx, targetLayout)
+		if err != nil {
+			return nil, err
+		}
+		record, err := read.getRecordWithLayout(ctx, targetLayout, id)
 		if err != nil {
 			return nil, err
 		}
@@ -80,6 +93,25 @@ func (s RecordStore) resolveFetchedField(ctx context.Context, layout recordLayou
 		currentRecord = record
 	}
 	return json.RawMessage("null"), nil
+}
+
+// Each hop needs its own policy. The source predicate can reference columns
+// that do not exist on the linked Entity.
+func (s RecordStore) fetchTargetStore(ctx context.Context, target recordLayout) (RecordStore, error) {
+	if target.IsPrivate {
+		return s.withPrivateOwnerScope(ctx, target)
+	}
+	if s.fetchReadScopeResolver == nil {
+		if s.requireFetchReadScope {
+			return RecordStore{}, recordError(RecordErrorPermissionDenied, "fetched Record access is unavailable", nil, nil)
+		}
+		return s, nil
+	}
+	scope, err := s.fetchReadScopeResolver(ctx, s.queryer, target.AppName, target.Entity)
+	if err != nil {
+		return RecordStore{}, err
+	}
+	return s.WithScope(scope), nil
 }
 
 func (l recordLayout) fetchPathField(name string) (recordField, bool) {

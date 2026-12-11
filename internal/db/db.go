@@ -8,10 +8,20 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const defaultPingTimeout = 5 * time.Second
+
+// CommitRolledBack reports whether a failed commit is safe to compensate.
+// A lost connection can hide a successful commit, so retain external files
+// unless PostgreSQL rejected the commit or the driver never sent it.
+func CommitRolledBack(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.Is(err, pgx.ErrTxCommitRollback) || errors.As(err, &pgErr) || pgconn.SafeToRetry(err)
+}
 
 // Pool is the minimal PostgreSQL pool behavior dygo needs for connectivity checks.
 type Pool interface {

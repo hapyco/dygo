@@ -1,28 +1,26 @@
 package imports
 
 import (
-	"context"
 	"encoding/json"
-	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/hapyco/dygo/internal/db"
 	"github.com/hapyco/dygo/internal/dygodata"
 	jobruntime "github.com/hapyco/dygo/internal/jobs/runtime"
 	jobstore "github.com/hapyco/dygo/internal/jobs/store"
 	"github.com/hapyco/dygo/internal/permissions"
+	"github.com/hapyco/dygo/internal/testdb"
 	"github.com/hapyco/dygo/pkg/dygo"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestPostgresImportWorkerPersistsOutcomesWithCurrentActorPermissions(t *testing.T) {
-	pool := importTestDatabase(t)
-	ctx := context.Background()
+	pool := testdb.Open(t)
+	ctx := t.Context()
+	if _, err := db.SyncMetadataSchema(ctx, pool, filepath.Join("..", "..")); err != nil {
+		t.Fatal(err)
+	}
 	store := db.NewRecordStoreWithHookPolicy(pool, db.RecordMutationHooksNone)
 	user, err := store.SystemWriter().InsertReturningByIdentity(ctx, "core", "user", db.RecordInput{
 		"email":         json.RawMessage(`"import-test@example.com"`),
@@ -45,6 +43,28 @@ func TestPostgresImportWorkerPersistsOutcomesWithCurrentActorPermissions(t *test
 	}
 	worker := jobruntime.Worker{Store: jobs, Registry: registry, Queryer: pool}
 
+	// The import header, rows, and its Activity must roll back together if the
+	// processor cannot be queued.
+	if _, err := pool.Exec(ctx, `UPDATE "job" SET enabled = false WHERE key = 'process-import' AND app_id = (SELECT id FROM app WHERE name = 'core')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Start(ctx, actor, Target{App: "core", Entity: "role"}, strings.NewReader("name,label\nrollback,Rollback\n")); err == nil {
+		t.Fatal("Start() succeeded when the import Job was disabled")
+	}
+	var headerCount, rowCount, activityCount int
+	if err := pool.QueryRow(ctx, `SELECT
+		(SELECT count(*) FROM "import"),
+		(SELECT count(*) FROM import_row),
+		(SELECT count(*) FROM activity WHERE entity_id = (SELECT id FROM entity WHERE name = 'core.import'))`).Scan(&headerCount, &rowCount, &activityCount); err != nil {
+		t.Fatal(err)
+	}
+	if headerCount != 0 || rowCount != 0 || activityCount != 0 {
+		t.Fatalf("failed enqueue left headers=%d rows=%d activity=%d", headerCount, rowCount, activityCount)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE "job" SET enabled = true WHERE key = 'process-import' AND app_id = (SELECT id FROM app WHERE name = 'core')`); err != nil {
+		t.Fatal(err)
+	}
+
 	for _, tc := range []struct {
 		name   string
 		revoke bool
@@ -57,6 +77,16 @@ func TestPostgresImportWorkerPersistsOutcomesWithCurrentActorPermissions(t *test
 			info, err := service.Start(ctx, actor, Target{App: "core", Entity: "role"}, strings.NewReader("name,label\n"+name+",Imported role\n"))
 			if err != nil {
 				t.Fatal(err)
+			}
+			var activityActor, activityReason string
+			if err := pool.QueryRow(ctx, `SELECT u.name, a.details->>'system-reason'
+				FROM activity a JOIN "user" u ON u.id = a.actor_id
+				WHERE a.record_id = $1 AND a.operation = 'create'
+					AND a.entity_id = (SELECT id FROM entity WHERE name = 'core.import')`, info.ID).Scan(&activityActor, &activityReason); err != nil {
+				t.Fatal(err)
+			}
+			if activityActor != actor.Email || activityReason != "start CSV import" {
+				t.Fatalf("import Activity actor=%q reason=%q", activityActor, activityReason)
 			}
 			if tc.revoke {
 				if _, err := pool.Exec(ctx, `UPDATE "user" SET administrator = false WHERE id = $1`, actor.UserID); err != nil {
@@ -111,45 +141,4 @@ func TestPostgresImportWorkerPersistsOutcomesWithCurrentActorPermissions(t *test
 			}
 		})
 	}
-}
-
-func importTestDatabase(t *testing.T) *pgxpool.Pool {
-	t.Helper()
-	url := os.Getenv("DYGO_TEST_DATABASE_URL")
-	if url == "" {
-		t.Skip("set DYGO_TEST_DATABASE_URL to run PostgreSQL regressions")
-	}
-	ctx := context.Background()
-	admin, err := pgxpool.New(ctx, url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	name := fmt.Sprintf("dygo_import_%d", time.Now().UnixNano())
-	if _, err := admin.Exec(ctx, "CREATE DATABASE "+pgx.Identifier{name}.Sanitize()); err != nil {
-		admin.Close()
-		t.Fatal(err)
-	}
-	config := admin.Config().Copy()
-	config.ConnConfig.Database = name
-	pool, err := pgxpool.NewWithConfig(ctx, config)
-	if err != nil {
-		_, _ = admin.Exec(ctx, "DROP DATABASE "+pgx.Identifier{name}.Sanitize())
-		admin.Close()
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		pool.Close()
-		if _, err := admin.Exec(ctx, "DROP DATABASE "+pgx.Identifier{name}.Sanitize()); err != nil {
-			t.Error(err)
-		}
-		admin.Close()
-	})
-	root, err := filepath.Abs("../..")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.SyncMetadataSchema(ctx, pool, root); err != nil {
-		t.Fatal(err)
-	}
-	return pool
 }

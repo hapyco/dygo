@@ -47,3 +47,17 @@ type FileData interface {
 	Remove(context.Context, int64) error
 	AsActor(Actor) FileData
 }
+
+// CreateWithAttachments creates a Record and binds new private uploads to its
+// top-level attachment Fields. Use the actor-bound Files service from an action.
+// Each map key is a Field name. Leave FileUpload.Target and those input Fields unset.
+func CreateWithAttachments(ctx context.Context, files FileData, app, entity string, input RecordInput, uploads map[string]FileUpload) (Record, error) {
+	// Keep existing FileData implementations source compatible.
+	creator, ok := files.(interface {
+		CreateWithAttachments(context.Context, string, string, RecordInput, map[string]FileUpload) (Record, error)
+	})
+	if !ok {
+		return nil, ActionError{Code: "service_unavailable", Message: "attachment creation is unavailable"}
+	}
+	return creator.CreateWithAttachments(ctx, app, entity, input, uploads)
+}

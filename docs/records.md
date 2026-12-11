@@ -57,7 +57,7 @@ GET /api/v1/records/lead?sort=-created-at,name
 
 dygo appends `id ASC` as a deterministic tie-breaker unless `id` is already in the sort list. `meta.count` is the number of Records in the returned page, not a total matching row count.
 
-Create and update bodies use a `data` envelope:
+JSON create and update requests use a `data` envelope.
 
 ```json
 {"data":{"email":"a@example.com","full-name":"A User"}}
@@ -78,6 +78,27 @@ Errors use the same API error shape as the metadata API:
 ```json
 {"error":{"code":"validation_error","message":"required field is missing","details":{"field":"email"}}}
 ```
+
+## Create a Record with attachments
+
+Studio keeps selected files in the new Record form until you select **Create record**.
+You can clear a selection or cancel the form without uploading a file. If validation
+fails, correct the form and submit it again. Studio keeps the selection for the retry.
+
+For an API client, send `multipart/form-data` to `POST /api/v1/records/{entity}`.
+
+- Send one text part named `data`. Use a JSON object such as `{"name":"R-100"}`.
+- Send one file part per top-level attachment Field. Use the Field name as the part name.
+- Omit these Fields from `data`. The create API rejects existing File IDs.
+- Limit each file to 100 MiB and the complete request to 101 MiB.
+
+dygo checks create permission, Field access and required values. It saves the
+Record, private File metadata and Activity in one transaction. Each File records
+the user, Record and Field. A failed create rolls back the database changes and
+removes the uploads. If the connection fails during commit and the outcome is
+unknown, dygo keeps the files to protect a possible successful save.
+
+For saved Records and Single Entities, use the existing file upload endpoint.
 
 ## Field Names
 

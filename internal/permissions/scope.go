@@ -34,6 +34,14 @@ type scopeQueryer interface {
 	db.MetadataQueryer
 }
 
+// RecordReadScopeResolver compiles each linked Entity's policy within the caller's transaction.
+func RecordReadScopeResolver(actor Actor) func(context.Context, db.RecordQueryer, string, string) (db.RecordScope, error) {
+	return func(ctx context.Context, queryer db.RecordQueryer, appName, entity string) (db.RecordScope, error) {
+		scope, err := NewChecker(queryer).RecordScope(ctx, Request{Actor: actor, Resource: Resource{Kind: ResourceEntity, App: appName, Name: entity}, Action: ActionRead})
+		return db.RecordScope{Where: scope.Where, Args: scope.Args, FieldRead: scope.FieldRead}, err
+	}
+}
+
 // RecordScope compiles all matching role grants into one permission-aware SQL scope.
 func (c Checker) RecordScope(ctx context.Context, request Request) (Scope, error) {
 	normalized, resource, err := normalizeRequest(request)

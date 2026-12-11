@@ -4,6 +4,17 @@ Status: v1 implementation decision log.
 
 Current runtime still reads live Core `role`, `user-role`, and `permission` Records from the database. This document records the access authoring model.
 
+## Fetched Field access
+
+When an actor creates or updates a Record, each linked Record used by a
+`fetch.from` path must pass the target Entity's read policy. This includes the
+row and every Field used by the path. A missing Record or denied Field fails
+the mutation. dygo checks each path segment inside the mutation transaction.
+Collection rows use the parent Record's access mode. In private access,
+each private target must belong to the same actor, including administrators.
+Public targets still require the actor's read permission. Trusted system
+access retains its existing access mode.
+
 ## Decided
 
 - Access is the umbrella name for app authorization metadata.

@@ -5,22 +5,22 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/hapyco/dygo/internal/db"
 	"github.com/hapyco/dygo/internal/dygodata"
+	"github.com/hapyco/dygo/internal/testdb"
 	"github.com/hapyco/dygo/pkg/dygo"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // These tests own a disposable database and are skipped unless explicitly enabled.
 func TestTransactionsRollbackMetadataWhenEnqueueFails(t *testing.T) {
-	pool := transactionTestDatabase(t)
-	ctx := context.Background()
+	pool := testdb.Open(t)
+	ctx := t.Context()
+	if _, err := db.SyncMetadataSchema(ctx, pool, filepath.Join("..", "..")); err != nil {
+		t.Fatal(err)
+	}
 	store := db.NewRecordStoreWithHookPolicy(pool, db.RecordMutationHooksNone)
 	user, err := store.SystemWriter().InsertReturningByIdentity(ctx, "core", "user", db.RecordInput{
 		"email":     json.RawMessage(`"transaction-test@example.com"`),
@@ -55,7 +55,7 @@ func TestTransactionsRollbackMetadataWhenEnqueueFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	service := NewService(pool, transactionBlobStore{}, jobs, nil)
+	service := NewService(pool, transactionBlobStore{}, jobs, nil, nil)
 	if err := service.Remove(ctx, file["id"].(int64)); err == nil {
 		t.Fatal("Remove() error = nil, want enqueue failure")
 	}
@@ -147,47 +147,6 @@ func TestTransactionsRollbackMetadataWhenEnqueueFails(t *testing.T) {
 	if executions != 1 {
 		t.Fatalf("notification email executions = %d, want one", executions)
 	}
-}
-
-func transactionTestDatabase(t *testing.T) *pgxpool.Pool {
-	t.Helper()
-	url := os.Getenv("DYGO_TEST_DATABASE_URL")
-	if url == "" {
-		t.Skip("set DYGO_TEST_DATABASE_URL to run PostgreSQL regressions")
-	}
-	ctx := context.Background()
-	admin, err := pgxpool.New(ctx, url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	name := fmt.Sprintf("dygo_tx_%d", time.Now().UnixNano())
-	if _, err := admin.Exec(ctx, "CREATE DATABASE "+pgx.Identifier{name}.Sanitize()); err != nil {
-		admin.Close()
-		t.Fatal(err)
-	}
-	config := admin.Config().Copy()
-	config.ConnConfig.Database = name
-	pool, err := pgxpool.NewWithConfig(ctx, config)
-	if err != nil {
-		_, _ = admin.Exec(ctx, "DROP DATABASE "+pgx.Identifier{name}.Sanitize())
-		admin.Close()
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		pool.Close()
-		if _, err := admin.Exec(ctx, "DROP DATABASE "+pgx.Identifier{name}.Sanitize()); err != nil {
-			t.Error(err)
-		}
-		admin.Close()
-	})
-	root, err := filepath.Abs("../..")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.SyncMetadataSchema(ctx, pool, root); err != nil {
-		t.Fatal(err)
-	}
-	return pool
 }
 
 type transactionBlobStore struct{}

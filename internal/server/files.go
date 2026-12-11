@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/hapyco/dygo/internal/auth"
 	"github.com/hapyco/dygo/internal/db"
+	filedata "github.com/hapyco/dygo/internal/files"
 	"github.com/hapyco/dygo/internal/permissions"
 	"github.com/hapyco/dygo/pkg/dygo"
 )
@@ -33,7 +35,7 @@ func (h fileHandler) upload(w http.ResponseWriter, r *http.Request) {
 		writeAuthError(w, auth.Error{Code: auth.ErrorUnauthenticated, Message: "authentication required"})
 		return
 	}
-	if err := r.ParseMultipartForm(100 << 20); err != nil {
+	if err := r.ParseMultipartForm(filedata.MaxFileSize); err != nil {
 		writeFileError(w, dygo.ActionError{Code: "invalid_request", Message: "multipart file body is required"})
 		return
 	}
@@ -139,6 +141,8 @@ func writeFileError(w http.ResponseWriter, err error) {
 	if errors.As(err, &actionErr) {
 		status := http.StatusInternalServerError
 		switch actionErr.Code {
+		case "service_unavailable":
+			status = http.StatusServiceUnavailable
 		case "invalid_request":
 			status = http.StatusBadRequest
 		case "not_found":
@@ -162,4 +166,54 @@ func writeFileError(w http.ResponseWriter, err error) {
 		return
 	}
 	writeErrorEnvelope(w, http.StatusInternalServerError, "internal_error", "file operation failed", nil)
+}
+
+// createWithAttachments receives all file parts before opening a transaction.
+// ParseMultipartForm spills large parts to disk until the request finishes.
+func (h recordHandler) createWithAttachments(w http.ResponseWriter, r *http.Request) {
+	meta, ok := recordEntityMeta(r.Context())
+	if !ok || h.files == nil {
+		writeErrorEnvelope(w, http.StatusServiceUnavailable, "service_unavailable", "attachment creation is unavailable", nil)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, filedata.MaxFileSize+(1<<20))
+	if err := r.ParseMultipartForm(8 << 20); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeErrorEnvelope(w, http.StatusRequestEntityTooLarge, "invalid_request", "attachment request is too large", nil)
+		} else {
+			writeErrorEnvelope(w, http.StatusBadRequest, "invalid_request", "invalid multipart Record", nil)
+		}
+		return
+	}
+	form := r.MultipartForm
+	defer form.RemoveAll()
+	var input dygo.RecordInput
+	if len(form.Value) != 1 || len(form.Value["data"]) != 1 || json.Unmarshal([]byte(form.Value["data"][0]), &input) != nil || input == nil {
+		writeErrorEnvelope(w, http.StatusBadRequest, "invalid_request", "one JSON data object is required", nil)
+		return
+	}
+	uploads := make(map[string]dygo.FileUpload, len(form.File))
+	for name, parts := range form.File {
+		if len(parts) != 1 {
+			writeErrorEnvelope(w, http.StatusBadRequest, "invalid_request", "only one file per field is allowed", nil)
+			return
+		}
+		header := parts[0]
+		part, err := header.Open()
+		if err != nil {
+			writeFileError(w, err)
+			return
+		}
+		defer part.Close()
+		uploads[name] = dygo.FileUpload{Filename: header.Filename, ContentType: header.Header.Get("Content-Type"), Size: header.Size, Body: part}
+	}
+	user, _ := CurrentUserFromContext(r.Context())
+	files := h.files.AsActor(dygo.Actor{UserID: user.ID, Email: user.Email, Administrator: user.Administrator})
+	record, err := dygo.CreateWithAttachments(activityRequestContext(r), files, meta.App.Name, meta.Key, input, uploads)
+	if err != nil {
+		writeFileError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, dataEnvelope{Data: record})
 }

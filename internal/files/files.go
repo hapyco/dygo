@@ -23,9 +23,11 @@ import (
 const (
 	coreApp       = "core"
 	coreEntity    = "file"
-	maxFileSize   = 100 << 20
 	storageKeyLen = 24
 )
+
+// MaxFileSize is the upload limit in bytes for one private File.
+const MaxFileSize = 100 << 20
 
 // BlobStore is the deliberately small storage seam used by the file service.
 type BlobStore interface {
@@ -49,6 +51,7 @@ type Service struct {
 	blobs        BlobStore
 	jobs         dygo.JobData
 	checker      scopeChecker
+	hooks        *db.RecordHookRegistry
 	actor        *dygo.Actor
 	rollbackKeys *[]string
 	bindingErr   error
@@ -57,8 +60,8 @@ type Service struct {
 var _ dygo.FileData = Service{}
 
 // NewService returns a private file service backed by metadata-driven Core records.
-func NewService(queryer db.RecordQueryer, blobs BlobStore, jobs dygo.JobData, checker scopeChecker) Service {
-	return Service{queryer: queryer, store: db.NewRecordStoreWithHookPolicy(queryer, db.RecordMutationHooksNone), blobs: blobs, jobs: jobs, checker: checker}
+func NewService(queryer db.RecordQueryer, blobs BlobStore, jobs dygo.JobData, checker scopeChecker, hooks *db.RecordHookRegistry) Service {
+	return Service{queryer: queryer, store: db.NewRecordStoreWithHookPolicy(queryer, db.RecordMutationHooksNone), blobs: blobs, jobs: jobs, checker: checker, hooks: hooks}
 }
 
 // WithQueryer returns a file view backed by a caller-owned transaction.
@@ -115,7 +118,7 @@ func (s Service) Upload(ctx context.Context, upload dygo.FileUpload) (dygo.File,
 		return dygo.File{}, fmt.Errorf("create file storage key: %w", err)
 	}
 	hasher := sha256.New()
-	body := io.TeeReader(io.LimitReader(upload.Body, maxFileSize+1), hasher)
+	body := io.TeeReader(io.LimitReader(upload.Body, MaxFileSize+1), hasher)
 	if err := s.blobs.Put(ctx, key, body, upload.Size); err != nil {
 		return dygo.File{}, fmt.Errorf("store file: %w", err)
 	}
@@ -153,11 +156,7 @@ func (s Service) Upload(ctx context.Context, upload dygo.FileUpload) (dygo.File,
 		return dygo.File{}, err
 	}
 	if hasTarget(file.Target) {
-		err = db.NewActivityReader(s.queryer).AddEventByIdentity(ctx, file.Target.App, file.Target.Entity, file.Target.RecordID, db.TimelineEvent{
-			Kind: corevalues.ActivityKindAttachment, Operation: corevalues.ActivityOperationAttachmentAdded,
-			Status: corevalues.ActivityStatusSuccess, Title: "Attached " + file.Filename,
-			Details: map[string]any{"file-id": file.ID, "field": file.Target.Field},
-		})
+		err = s.recordAttachment(ctx, file)
 		if err != nil {
 			_ = s.store.SystemWriter().DeleteByIdentity(ctx, coreApp, coreEntity, file.ID, db.SystemMutationSilent)
 			_ = s.blobs.Remove(context.Background(), key)
@@ -165,6 +164,14 @@ func (s Service) Upload(ctx context.Context, upload dygo.FileUpload) (dygo.File,
 		}
 	}
 	return file, nil
+}
+
+func (s Service) recordAttachment(ctx context.Context, file dygo.File) error {
+	return db.NewActivityReader(s.queryer).AddEventByIdentity(ctx, file.Target.App, file.Target.Entity, file.Target.RecordID, db.TimelineEvent{
+		Kind: corevalues.ActivityKindAttachment, Operation: corevalues.ActivityOperationAttachmentAdded,
+		Status: corevalues.ActivityStatusSuccess, Title: "Attached " + file.Filename,
+		Details: map[string]any{"file-id": file.ID, "field": file.Target.Field},
+	})
 }
 
 func (s Service) actorContext(ctx context.Context) context.Context {
@@ -206,6 +213,10 @@ func (s Service) Attach(ctx context.Context, id int64, target dygo.FileTarget) (
 	if hasTarget(file.Target) {
 		return dygo.File{}, fileError("conflict", "file is already attached")
 	}
+	return s.bindTarget(ctx, id, target)
+}
+
+func (s Service) bindTarget(ctx context.Context, id int64, target dygo.FileTarget) (dygo.File, error) {
 	record, err := s.store.SystemWriter().UpdateByIdentity(ctx, coreApp, coreEntity, id, targetInput(target), db.SystemMutationSilent)
 	if err != nil {
 		return dygo.File{}, err
@@ -350,7 +361,7 @@ func validateUpload(upload dygo.FileUpload) error {
 	if strings.TrimSpace(upload.Filename) == "" || upload.Body == nil {
 		return fileError("invalid_request", "filename and file body are required")
 	}
-	if upload.Size < -1 || upload.Size > maxFileSize {
+	if upload.Size < -1 || upload.Size > MaxFileSize {
 		return fileError("invalid_request", "file size is invalid")
 	}
 	return nil

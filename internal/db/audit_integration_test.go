@@ -2,49 +2,25 @@ package db
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
+	"strings"
 	"testing"
-	"time"
 
 	"github.com/hapyco/dygo/internal/app/manifest"
 	"github.com/hapyco/dygo/internal/entity/catalog"
 	"github.com/hapyco/dygo/internal/entity/fieldtype"
 	"github.com/hapyco/dygo/internal/entity/schema"
+	"github.com/hapyco/dygo/internal/testdb"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // Each integration test owns a database. No configured app database is modified.
 func auditDatabase(t *testing.T) (*pgxpool.Pool, metadataCatalog) {
 	t.Helper()
-	url := os.Getenv("DYGO_TEST_DATABASE_URL")
-	if url == "" {
-		t.Skip("set DYGO_TEST_DATABASE_URL to run PostgreSQL regressions")
-	}
-	ctx := context.Background()
-	admin, err := pgxpool.New(ctx, url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	name := fmt.Sprintf("dygo_test_%d", time.Now().UnixNano())
-	if _, err := admin.Exec(ctx, "CREATE DATABASE "+quoteIdent(name)); err != nil {
-		admin.Close()
-		t.Fatal(err)
-	}
-	config := admin.Config().Copy()
-	config.ConnConfig.Database = name
-	pool, err := pgxpool.NewWithConfig(ctx, config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		pool.Close()
-		if _, err := admin.Exec(ctx, "DROP DATABASE "+quoteIdent(name)); err != nil {
-			t.Error(err)
-		}
-		admin.Close()
-	})
+	pool := testdb.Open(t)
 	root, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)
@@ -55,6 +31,91 @@ func auditDatabase(t *testing.T) (*pgxpool.Pool, metadataCatalog) {
 	}
 	metadata.Apps = append(metadata.Apps, manifest.LoadedApp{Manifest: manifest.Manifest{Name: "audit", Label: "Audit", Version: "0.1.0"}})
 	return pool, metadata
+}
+
+func TestPostgresFetchedFieldsUseTargetReadScopes(t *testing.T) {
+	pool, metadata := auditDatabase(t)
+	region := auditEntity("region", schema.Field{Name: "title", Label: "Title", Type: "text"})
+	account := auditEntity("account", schema.Field{Name: "region", Label: "Region", Type: "link", Options: fieldtype.Options{Entity: "region"}})
+	link := schema.Field{Name: "account", Label: "Account", Type: "link", Options: fieldtype.Options{Entity: "account"}}
+	title := schema.Field{Name: "title", Label: "Title", Type: "text", Fetch: &schema.Fetch{From: "account.region.title"}}
+	line := auditEntity("line", link, title)
+	line.Entity.IsCollection = true
+	order := auditEntity("order", link, title,
+		schema.Field{Name: "status", Label: "Status", Type: "text"},
+		schema.Field{Name: "lines", Label: "Lines", Type: "collection", Options: fieldtype.Options{Entity: "line"}},
+	)
+	metadata.Entities = append(metadata.Entities, region, account, line, order)
+	syncAuditMetadata(t, pool, metadata)
+	ctx := context.Background()
+	store := NewRecordStoreWithHookPolicy(pool, RecordMutationHooksNone)
+	if _, err := store.CreateRecordByIdentity(ctx, "audit", "region", recordInput(map[string]string{"name": `"other"`, "title": `"Other"`})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateRecordByIdentity(ctx, "audit", "region", recordInput(map[string]string{"name": `"north"`, "title": `"North"`})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateRecordByIdentity(ctx, "audit", "account", recordInput(map[string]string{"name": `"customer"`, "region": `"north"`})); err != nil {
+		t.Fatal(err)
+	}
+	input := recordInput(map[string]string{"name": `"order"`, "status": `"open"`, "account": `"customer"`, "lines": `[{"account":"customer"}]`})
+	denied := ""
+	resolver := func(_ context.Context, queryer RecordQueryer, app, entity string) (RecordScope, error) {
+		if _, ok := queryer.(pgx.Tx); !ok {
+			t.Fatal("fetch policy must use the mutation transaction")
+		}
+		if app != "audit" {
+			t.Fatalf("unexpected app %q", app)
+		}
+		scope := RecordScope{Where: "TRUE"}
+		if denied == entity {
+			scope.Where = "FALSE"
+		}
+		if denied == entity+".field" {
+			field := "title"
+			if entity == "account" {
+				field = "region"
+			}
+			scope.FieldRead = map[string]string{field: "FALSE"}
+		}
+		return scope, nil
+	}
+	scoped := store.WithScope(RecordScope{Where: `"_dygo_record"."status" = $1`, Args: []any{"open"}}).WithFetchReadScopeResolver(resolver)
+	for _, denied = range []string{"account", "region", "account.field", "region.field"} {
+		if denied == "region.field" {
+			// Only the collection row follows this link. A denial must undo the parent insert.
+			delete(input, "account")
+		}
+		_, err := scoped.CreateRecordByIdentity(ctx, "audit", "order", input)
+		var recordErr RecordError
+		want := RecordErrorNotFound
+		if strings.HasSuffix(denied, ".field") {
+			want = RecordErrorPermissionDenied
+		}
+		if !errors.As(err, &recordErr) || recordErr.Code != want {
+			t.Fatalf("create with denied target %q: got %v, want %s", denied, err, want)
+		}
+		var count int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM audit_order`).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("denied create left %d orders, error %v", count, err)
+		}
+	}
+	denied = ""
+	input["account"] = []byte(`"customer"`)
+	record, err := scoped.CreateRecordByIdentity(ctx, "audit", "order", input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record["title"] != "North" || record["lines"].([]Record)[0]["title"] != "North" {
+		t.Fatalf("fetched parent and collection values = %+v", record)
+	}
+	denied = "region.field"
+	if _, err := scoped.UpdateRecordByIdentity(ctx, "audit", "order", record["id"].(int64), recordInput(map[string]string{"status": `"open"`})); err == nil {
+		t.Fatal("update accepted denied fetched field")
+	}
+	if _, err := store.WithScope(RecordScope{Where: "TRUE"}).CreateRecordByIdentity(ctx, "audit", "order", recordInput(map[string]string{"name": `"unresolved"`, "account": `"customer"`})); err == nil {
+		t.Fatal("scoped fetch without a resolver was accepted")
+	}
 }
 
 func syncAuditMetadata(t *testing.T, pool *pgxpool.Pool, metadata metadataCatalog) {

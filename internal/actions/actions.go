@@ -192,7 +192,7 @@ func (e Executor) Execute(ctx context.Context, slug string, name string, actor d
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		keepFiles = true
+		keepFiles = !db.CommitRolledBack(err)
 		return nil, dygo.ActionError{Code: "internal_error", Message: "Entity action transaction could not commit"}
 	}
 	keepFiles = true

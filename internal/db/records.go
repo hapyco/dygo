@@ -52,14 +52,16 @@ type RecordQueryer interface {
 
 // RecordStore reads and mutates Records through persisted Entity metadata.
 type RecordStore struct {
-	queryer               RecordQueryer
-	logQueryer            RecordQueryer
-	metadata              MetadataReader
-	hooks                 *RecordHookRegistry
-	allowSystemMutations  bool
-	scope                 *RecordScope
-	treeReadScope         *RecordScope
-	treeReadScopeResolver func(context.Context, RecordQueryer) (RecordScope, error)
+	queryer                RecordQueryer
+	logQueryer             RecordQueryer
+	metadata               MetadataReader
+	hooks                  *RecordHookRegistry
+	allowSystemMutations   bool
+	scope                  *RecordScope
+	treeReadScope          *RecordScope
+	treeReadScopeResolver  func(context.Context, RecordQueryer) (RecordScope, error)
+	fetchReadScopeResolver func(context.Context, RecordQueryer, string, string) (RecordScope, error)
+	requireFetchReadScope  bool
 }
 
 // Record is one metadata-backed saved Entity instance.
