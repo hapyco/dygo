@@ -472,7 +472,7 @@ func startStudioDevServerProcess(ctx context.Context, root string, _ io.Writer, 
 		return "", nil, err
 	}
 
-	cmd := exec.CommandContext(ctx, "npm", "run", "--silent", "dev", "--", "--clearScreen", "false")
+	cmd := exec.CommandContext(ctx, "pnpm", "--silent", "run", "dev", "--clearScreen", "false")
 	cmd.Dir = studioDir
 	output := newBoundedOutput(32 * 1024)
 	cmd.Stdout = io.MultiWriter(output, stderr)

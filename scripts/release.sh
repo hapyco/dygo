@@ -26,7 +26,7 @@ fi
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
 
-for command in git go npm; do
+for command in git go pnpm; do
   if ! command -v "$command" >/dev/null 2>&1; then
     echo "required command is unavailable: $command" >&2
     exit 1
@@ -58,9 +58,9 @@ fi
 
 (
   cd apps/studio/ui
-  npm ci
-  npm test
-  npm run build:embed
+  pnpm install --frozen-lockfile
+  pnpm test
+  pnpm run build:embed
 )
 go generate ./internal/frameworkapp
 go generate ./internal/studio
