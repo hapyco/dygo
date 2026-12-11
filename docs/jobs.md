@@ -233,6 +233,7 @@ type JobExecution struct {
 	JobName  string
 	Queue    string
 	Attempt  int
+	MaxAttempts int
 	Payload  json.RawMessage
 	Records  RecordData
 	Jobs     JobData
@@ -264,6 +265,10 @@ type JobData interface {
 ```
 
 App identity for SDK calls is `<app>, <job>`, not route, label, or display name. Enqueue options are intentionally small: idempotency key, priority, and `run-after`. Queue, timeout, and retry settings come from `job.yml`. `CancelQueued` accepts a Job Execution id or name and only succeeds for `queued` executions. `Retry` copies a `failed` execution payload and requires an idempotency key. As with enqueue, an existing key returns its existing execution.
+
+Use `job.Attempt == job.MaxAttempts` to identify the last automatic attempt.
+Save progress in the transaction that performs the work. A worker can stop
+before it records the final error.
 
 ## Studio
 

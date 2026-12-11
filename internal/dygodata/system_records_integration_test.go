@@ -294,7 +294,7 @@ func testSystemUpsertConcurrentConflict(t *testing.T, ctx context.Context, pool 
 		t.Fatal(err)
 	}
 	err = <-result
-	var recordErr db.RecordError
+	var recordErr dygo.RecordError
 	if !errors.As(err, &recordErr) || recordErr.Code != db.RecordErrorConstraintViolation {
 		t.Fatalf("concurrent Upsert error=%v, want Record constraint conflict", err)
 	}

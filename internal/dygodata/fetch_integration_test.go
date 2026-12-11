@@ -1,6 +1,7 @@
 package dygodata_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -95,6 +96,28 @@ func TestPostgresActorFetchedFieldsEnforceTargetPermissions(t *testing.T) {
 	if _, err := base.Create(ctx, "fetchtest", "customer", dygo.RecordInput{"name": json.RawMessage(`"customer"`), "title": json.RawMessage(`"Visible"`)}); err != nil {
 		t.Fatal(err)
 	}
+	// The public contract must be the same inside and outside a transaction.
+	for _, inTransaction := range []bool{false, true} {
+		check := func(records dygo.RecordData) error {
+			_, err := records.Get(ctx, "fetchtest", "customer", 999999)
+			if !dygo.IsRecordError(err, dygo.RecordErrorNotFound) {
+				t.Fatalf("missing record error = %v", err)
+			}
+			_, err = records.Create(ctx, "fetchtest", "customer", dygo.RecordInput{"name": json.RawMessage(`"customer"`)})
+			if !dygo.IsRecordError(err, dygo.RecordErrorConstraintViolation) {
+				t.Fatalf("duplicate record error = %v", err)
+			}
+			return err
+		}
+		if inTransaction {
+			err = base.Transaction(ctx, func(_ context.Context, records dygo.RecordData) error { return check(records) })
+		} else {
+			err = check(base)
+		}
+		if !dygo.IsRecordError(err, dygo.RecordErrorConstraintViolation) {
+			t.Fatalf("transaction=%t, error=%v", inTransaction, err)
+		}
+	}
 	actor := base.AsActor(dygo.Actor{UserID: userID, Email: "fetch@example.com"})
 	input := func(name string) dygo.RecordInput {
 		return dygo.RecordInput{"name": json.RawMessage(fmt.Sprintf("%q", name)), "assigned": json.RawMessage(`"fetch@example.com"`), "customer": json.RawMessage(`"customer"`)}
@@ -112,7 +135,7 @@ func TestPostgresActorFetchedFieldsEnforceTargetPermissions(t *testing.T) {
 	}
 	assertRecordError := func(err error, code string) {
 		t.Helper()
-		var recordErr db.RecordError
+		var recordErr dygo.RecordError
 		if !errors.As(err, &recordErr) || recordErr.Code != code {
 			t.Fatalf("error = %v, want Record error %s", err, code)
 		}

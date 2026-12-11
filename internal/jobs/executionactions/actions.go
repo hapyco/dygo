@@ -38,6 +38,7 @@ func Registrar() dygo.EntityActionRegistrar {
 			Label:     "Retry",
 			Selection: dygo.ActionSelectionRecord,
 			Confirm:   "dygo will queue a new Job Execution with the same payload.",
+			Inputs:    []dygo.EntityActionInput{{Name: "idempotency-key", Label: "Idempotency Key", Type: "text"}},
 		}, retryFailed)
 	}
 }

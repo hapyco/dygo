@@ -1,0 +1,5 @@
+name: expenses
+label: Expenses
+version: 0.1.0
+description: Example expense claims app.
+dependencies: [core]

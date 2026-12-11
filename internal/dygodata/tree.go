@@ -20,9 +20,9 @@ func (t treeData) read(ctx context.Context, operation string, anchor int64, para
 	ctx = t.records.context(ctx)
 	store, err := t.records.scopedStore(ctx, t.app, t.entity, permissions.ActionRead)
 	if err != nil {
-		return dygo.TreeResult{}, err
+		return dygo.TreeResult{}, recordError(err)
 	}
-	return store.TreeRecords(ctx, t.app, t.entity, operation, anchor, dbRecordListParams(params), exclude)
+	return recordResult(store.TreeRecords(ctx, t.app, t.entity, operation, anchor, dbRecordListParams(params), exclude))
 }
 func (t treeData) Roots(ctx context.Context, p dygo.RecordListParams) (dygo.TreeResult, error) {
 	return t.read(ctx, "roots", 0, p, 0)
@@ -45,10 +45,10 @@ func (t treeData) Search(ctx context.Context, p dygo.TreeSearchParams) (dygo.Tre
 func (t treeData) Move(ctx context.Context, id int64, parent *string) (dygo.Record, error) {
 	meta, err := db.NewMetadataReader(t.records.queryer).GetEntityMetaByIdentity(ctx, t.app, t.entity)
 	if err != nil {
-		return nil, err
+		return nil, recordError(err)
 	}
 	if meta.Tree == nil {
-		return nil, db.RecordError{Code: db.RecordErrorInvalidRequest, Message: "Entity does not support trees"}
+		return nil, dygo.RecordError{Code: dygo.RecordErrorInvalidRequest, Message: "Entity does not support trees"}
 	}
 	raw, err := json.Marshal(parent)
 	if err != nil {

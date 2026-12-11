@@ -20,19 +20,20 @@ import (
 	"github.com/hapyco/dygo/internal/recordfilter"
 	"github.com/hapyco/dygo/internal/recordquery"
 	"github.com/hapyco/dygo/internal/recordsecret"
+	"github.com/hapyco/dygo/pkg/dygo"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"golang.org/x/crypto/bcrypt"
 )
 
 const (
-	RecordErrorInvalidRequest      = "invalid_request"
-	RecordErrorValidation          = "validation_error"
-	RecordErrorNotFound            = "not_found"
-	RecordErrorConstraintViolation = "constraint_violation"
-	RecordErrorPermissionDenied    = "permission_denied"
-	RecordErrorSchemaNotReady      = "schema_not_ready"
-	RecordErrorInternal            = "internal_error"
+	RecordErrorInvalidRequest      = dygo.RecordErrorInvalidRequest
+	RecordErrorValidation          = dygo.RecordErrorValidation
+	RecordErrorNotFound            = dygo.RecordErrorNotFound
+	RecordErrorConstraintViolation = dygo.RecordErrorConstraintViolation
+	RecordErrorPermissionDenied    = dygo.RecordErrorPermissionDenied
+	RecordErrorSchemaNotReady      = dygo.RecordErrorSchemaNotReady
+	RecordErrorInternal            = dygo.RecordErrorInternal
 )
 
 const (
@@ -1847,7 +1848,11 @@ func jsonIntValue(field recordField, raw json.RawMessage) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	value, err := strconv.ParseInt(number.String(), 10, 64)
+	bits := 64
+	if field.Type == "int" {
+		bits = 32
+	}
+	value, err := strconv.ParseInt(number.String(), 10, bits)
 	if err != nil {
 		return 0, recordError(RecordErrorValidation, "field must be an integer", map[string]any{"field": field.Name}, err)
 	}
@@ -2023,6 +2028,8 @@ func classifyRecordDBError(err error, entity string) error {
 		switch pgErr.Code {
 		case "42P01", "42703":
 			return recordError(RecordErrorSchemaNotReady, "schema is not ready; run dygo db migrate", map[string]any{"entity": entity}, err)
+		case "22001", "22003", "22007", "22008", "22P02":
+			return recordError(RecordErrorValidation, "invalid field value", map[string]any{"entity": entity}, err)
 		case "23505", "23503", "23514", "23502":
 			details := map[string]any{"entity": entity}
 			if pgErr.ConstraintName != "" {

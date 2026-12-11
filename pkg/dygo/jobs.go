@@ -8,12 +8,13 @@ import (
 
 // JobExecution is one durable queued occurrence of a Job.
 type JobExecution struct {
-	ID      int64
-	AppName string
-	JobName string
-	Queue   string
-	Attempt int
-	Payload json.RawMessage
+	ID          int64
+	AppName     string
+	JobName     string
+	Queue       string
+	Attempt     int
+	MaxAttempts int
+	Payload     json.RawMessage
 
 	Records RecordData
 	Jobs    JobData

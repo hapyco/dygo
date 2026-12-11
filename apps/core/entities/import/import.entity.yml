@@ -53,3 +53,11 @@ fields:
   - name: error
     label: Error
     type: long-text
+  - name: fingerprint
+    label: CSV Fingerprint
+    type: text
+    index: true
+  - name: request-hash
+    label: Request Hash
+    type: text
+    unique: true

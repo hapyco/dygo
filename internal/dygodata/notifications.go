@@ -144,7 +144,7 @@ func notificationReceipt(record dygo.Record, created bool) dygo.NotificationRece
 
 func isRecordNotFound(err error) bool {
 	var recordErr db.RecordError
-	return errors.As(err, &recordErr) && recordErr.Code == db.RecordErrorNotFound
+	return dygo.IsRecordError(err, dygo.RecordErrorNotFound) || (errors.As(err, &recordErr) && recordErr.Code == db.RecordErrorNotFound)
 }
 
 func recordInput(values map[string]any) dygo.RecordInput {

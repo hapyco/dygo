@@ -42,6 +42,10 @@ export type ActivityListMeta = {
 
 export type ImportRowInfo = { 'row-number': number, status: string, error?: string, 'record-id'?: number }
 export type ImportInfo = {
+  error?: string
+  duplicate?: boolean
+  replayed?: boolean
+  'created-at'?: string
   id: number
   name: string
   status: 'queued' | 'running' | 'succeeded' | 'failed'
@@ -82,12 +86,17 @@ export async function exportRecordsCSV(entity: string, params: ListRecordsParams
   return response.blob()
 }
 
-export async function startCSVImport(app: string, entity: string, file: Blob): Promise<ImportInfo> {
+export async function startCSVImport(app: string, entity: string, file: Blob, idempotencyKey: string, previousImport?: number): Promise<ImportInfo> {
   const form = new FormData()
   form.append('app', app)
   form.append('entity', entity)
   form.append('file', file, 'import.csv')
-  const payload = await apiRequest<DataEnvelope<ImportInfo>, RecordApiError>('/api/v1/imports', { method: 'POST', body: form }, recordRequestOptions('import_failed'))
+  if (previousImport !== undefined) form.append('previous-import', String(previousImport))
+  const payload = await apiRequest<DataEnvelope<ImportInfo>, RecordApiError>('/api/v1/imports', {
+    method: 'POST',
+    headers: { 'Idempotency-Key': idempotencyKey },
+    body: form,
+  }, recordRequestOptions('import_failed'))
   return payload.data
 }
 

@@ -12,6 +12,7 @@ import (
 
 	"github.com/hapyco/dygo/internal/db"
 	"github.com/hapyco/dygo/internal/dygodata"
+	"github.com/hapyco/dygo/internal/imports"
 	jobstore "github.com/hapyco/dygo/internal/jobs/store"
 	"github.com/hapyco/dygo/pkg/dygo"
 	"github.com/jackc/pgx/v5"
@@ -56,6 +57,11 @@ func (r *Registry) RegisterEntity(appName string, entity string, definition dygo
 	if !validSelection(definition.Selection) {
 		return fmt.Errorf("Entity action %s/%s/%s selection %q is not supported", appName, entity, definition.Name, definition.Selection)
 	}
+	inputs, err := prepareInputs(definition.Inputs)
+	if err != nil {
+		return fmt.Errorf("Entity action %s/%s/%s: %w", appName, entity, definition.Name, err)
+	}
+	definition.Inputs = inputs
 	if fn == nil {
 		return fmt.Errorf("Entity action %s/%s/%s function is required", appName, entity, definition.Name)
 	}
@@ -158,6 +164,11 @@ func (e Executor) Execute(ctx context.Context, slug string, name string, actor d
 		}
 	}
 
+	input, err = validateInput(ctx, tx, actor, meta.App.Name, action.definition.Inputs, input)
+	if err != nil {
+		return nil, err
+	}
+
 	actionCtx := db.WithActivityActor(ctx, actor.UserID, actor.Email, actor.Administrator)
 	jobs, err := dygodata.NewJobDataFromBeginner(tx)
 	if err != nil {
@@ -176,6 +187,7 @@ func (e Executor) Execute(ctx context.Context, slug string, name string, actor d
 		Input:     append(json.RawMessage(nil), input...),
 		Records:   dygodata.NewRecordData(tx, e.RecordHooks).WithAppScope(meta.App.Name).WithActionActor(actor),
 		Jobs:      jobs,
+		Imports:   imports.NewService(tx, actor),
 		Files:     actionFiles,
 		Timeline:  dygodata.NewTimelineDataAsActor(tx, actor),
 		Notifications: dygodata.NewNotificationData(

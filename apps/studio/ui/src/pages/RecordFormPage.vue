@@ -34,8 +34,9 @@ import {
 import { recordListBaseQueryKey } from '@/features/records/record-list.query'
 import type { RecordData } from '@/features/records/records.api'
 import { secretSubmitValue } from '@/features/records/secret-input'
-import { isHiddenCollectionField, isHiddenRecordSubmitField, recordFieldLabel } from '@/features/records/system-fields'
+import { isHiddenCollectionField, isHiddenRecordSubmitField, recordFieldLabel, recordInputFields } from '@/features/records/system-fields'
 import { RecordFormRenderer, RecordTimeline } from '@/renderers/records'
+import EntityActionDialog from '@/renderers/records/EntityActionDialog.vue'
 import { normalizePageClaimPath, RouteName } from '@/router/routes'
 import PageHeader from '@/shell/PageHeader.vue'
 import type { PageHeaderAction } from '@/shell/types'
@@ -111,6 +112,7 @@ const updateSingleRecordMutation = useUpdateSingleRecordMutation()
 const deleteRecordMutation = useDeleteRecordMutation()
 const addCommentMutation = useAddRecordCommentMutation()
 const entityActionMutation = useExecuteRecordActionMutation()
+const pendingAction = ref<EntityActionDefinition | null>(null)
 const record = computed(() => {
   if (isSingle.value) {
     return singleRecordQuery.data.value ?? null
@@ -189,19 +191,7 @@ const recordActionError = computed(() => {
   return null
 })
 const systemFields = computed(() => entityMeta.value?.['system-fields'] ?? [])
-const fields = computed(() => {
-  const meta = entityMeta.value
-  if (!meta) {
-    return []
-  }
-
-  if (meta.naming?.strategy !== 'manual') {
-    return meta.fields
-  }
-
-  const nameField = manualNameField(meta.naming?.label)
-  return nameField ? [nameField, ...meta.fields] : meta.fields
-})
+const fields = computed(() => recordInputFields(entityMeta.value?.fields ?? [], systemFields.value, entityMeta.value?.naming))
 const entityLabel = computed(() => entityMeta.value?.label || humanizeEntity(props.entity))
 const pinTarget = computed<PinnedItem | null>(() => {
   if (!entityMeta.value || isNew.value) return null
@@ -414,6 +404,11 @@ async function runEntityAction(action: EntityActionDefinition) {
     return
   }
 
+  if (action.inputs?.length) {
+    pendingAction.value = action
+    return
+  }
+
   const confirm = entityActionConfirm(action)
   if (confirm) {
     const decision = await dialog.confirm({
@@ -430,23 +425,26 @@ async function runEntityAction(action: EntityActionDefinition) {
     }
   }
 
-  localError.value = ''
-  resetRecordActionErrors()
-
-  const recordID = Number(currentRecordID())
   try {
-    await entityActionMutation.mutateAsync({
-      entity: props.entity,
-      action: action.name,
-      records: [recordID],
-    })
-    await queryClient.invalidateQueries({ queryKey: recordByNameQueryKey(props.entity, props.recordName ?? '') })
-    await queryClient.invalidateQueries({ queryKey: recordActivityQueryKey(props.entity, recordID) })
-    await queryClient.invalidateQueries({ queryKey: recordListBaseQueryKey(props.entity) })
-    toast.success(`${action.label} complete`)
+    await executeEntityAction(action, {})
   } catch {
     // TanStack owns the mutation error for display.
   }
+}
+
+async function executeEntityAction(action: EntityActionDefinition, input: RecordData) {
+  localError.value = ''
+  resetRecordActionErrors()
+  const recordID = Number(currentRecordID())
+  await entityActionMutation.mutateAsync({ entity: props.entity, action: action.name, records: [recordID], input })
+  await queryClient.invalidateQueries({ queryKey: recordByNameQueryKey(props.entity, props.recordName ?? '') })
+  await queryClient.invalidateQueries({ queryKey: recordActivityQueryKey(props.entity, recordID) })
+  await queryClient.invalidateQueries({ queryKey: recordListBaseQueryKey(props.entity) })
+  toast.success(`${action.label} complete`)
+}
+
+async function runPendingAction(input: RecordData) {
+  if (pendingAction.value) await executeEntityAction(pendingAction.value, input)
 }
 
 async function addComment() {
@@ -935,19 +933,6 @@ function displayJSON(value: unknown): string {
   return JSON.stringify(value, null, 2)
 }
 
-function manualNameField(label?: string): MetadataField | null {
-  const field = systemFields.value.find((candidate) => candidate.name === 'name')
-  if (!field) {
-    return null
-  }
-
-  return {
-    ...field,
-    label: label || field.label,
-    required: true,
-  }
-}
-
 function draftValuesEqual(left: unknown, right: unknown): boolean {
   return JSON.stringify(left ?? '') === JSON.stringify(right ?? '')
 }
@@ -956,6 +941,15 @@ function draftValuesEqual(left: unknown, right: unknown): boolean {
 
 <template>
   <section class="studio-page record-form-page" :aria-label="entityLabel">
+    <EntityActionDialog
+      :action="pendingAction"
+      :entity="props.entity"
+      :app-name="entityMeta?.app.name ?? ''"
+      :entity-key="entityMeta?.key ?? ''"
+      :busy="entityActionMutation.isPending.value"
+      :run="runPendingAction"
+      @close="pendingAction = null; entityActionMutation.reset()"
+    />
     <PageHeader
       :show-title="false"
       :system="isSystem"

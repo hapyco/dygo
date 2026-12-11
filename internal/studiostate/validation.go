@@ -75,7 +75,8 @@ func (s Store) validate(ctx context.Context, actor dygo.Actor, identity string, 
 			if err != nil {
 				var recordErr db.RecordError
 				var permissionErr permissions.Error
-				if (errors.As(err, &recordErr) && (recordErr.Code == db.RecordErrorNotFound || recordErr.Code == db.RecordErrorPermissionDenied)) ||
+				if dygo.IsRecordError(err, dygo.RecordErrorNotFound) || dygo.IsRecordError(err, dygo.RecordErrorPermissionDenied) ||
+					(errors.As(err, &recordErr) && (recordErr.Code == db.RecordErrorNotFound || recordErr.Code == db.RecordErrorPermissionDenied)) ||
 					(errors.As(err, &permissionErr) && permissionErr.Code == permissions.ErrorDenied) {
 					return db.RecordError{Code: db.RecordErrorValidation, Message: "linked filter value is unavailable", Details: map[string]any{"field": filter.Field}}
 				}

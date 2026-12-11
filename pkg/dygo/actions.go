@@ -16,11 +16,37 @@ const (
 
 // EntityActionDefinition describes one callable action owned by an Entity.
 type EntityActionDefinition struct {
-	Name      string          `json:"name"`
-	Label     string          `json:"label"`
-	Selection ActionSelection `json:"selection"`
-	Confirm   string          `json:"confirm,omitempty"`
-	Danger    bool            `json:"danger,omitempty"`
+	Name      string              `json:"name"`
+	Label     string              `json:"label"`
+	Selection ActionSelection     `json:"selection"`
+	Confirm   string              `json:"confirm,omitempty"`
+	Danger    bool                `json:"danger,omitempty"`
+	Inputs    []EntityActionInput `json:"inputs,omitempty"`
+}
+
+// EntityActionInput declares one Field accepted by an Entity action.
+type EntityActionInput struct {
+	Name      string                    `json:"name"`
+	Label     string                    `json:"label"`
+	Type      string                    `json:"type"`
+	Required  bool                      `json:"required,omitempty"`
+	Default   any                       `json:"default,omitempty"`
+	Options   *EntityActionInputOptions `json:"options,omitempty"`
+	ValueKind string                    `json:"value-kind,omitempty"`
+	Studio    EntityActionInputStudio   `json:"studio"`
+}
+
+// EntityActionInputOptions describes select values or a Link target.
+type EntityActionInputOptions struct {
+	Values []string `json:"values,omitempty"`
+	App    string   `json:"app,omitempty"`
+	Entity string   `json:"entity,omitempty"`
+}
+
+// EntityActionInputStudio is populated by dygo from the Field type registry.
+type EntityActionInputStudio struct {
+	Editor  string `json:"editor"`
+	Display string `json:"display"`
 }
 
 // EntityActionCall contains one authorized, transactional action invocation.
@@ -30,6 +56,7 @@ type EntityActionCall struct {
 	Input         json.RawMessage
 	Records       RecordData
 	Jobs          JobData
+	Imports       ImportData
 	Files         FileData
 	Timeline      TimelineData
 	Notifications NotificationData

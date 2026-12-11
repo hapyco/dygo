@@ -25,7 +25,7 @@ func TestSecretDecryptRequiresExplicitSystem(t *testing.T) {
 		audit := &secretAudit{}
 		ctx := dygo.WithLogWriter(context.Background(), audit)
 		value, err := view.DecryptSecret(ctx, "app", "account", 1, "token")
-		var denied db.RecordError
+		var denied dygo.RecordError
 		if value != "" || !errors.As(err, &denied) || denied.Code != db.RecordErrorPermissionDenied {
 			t.Fatalf("access was not denied: %v", err)
 		}

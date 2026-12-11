@@ -184,8 +184,8 @@ func (s Store) PutPreference(ctx context.Context, actor dygo.Actor, key string, 
 			_, err = records.Update(ctx, "studio", "preference", record["id"].(int64), dygo.RecordInput{"value": value})
 			return err
 		}
-		var problem db.RecordError
-		if !errors.As(err, &problem) || problem.Code != db.RecordErrorNotFound {
+		var problem dygo.RecordError
+		if !errors.As(err, &problem) || problem.Code != dygo.RecordErrorNotFound {
 			return err
 		}
 		create := input(map[string]any{"user": name, "key": key})
@@ -197,7 +197,7 @@ func (s Store) PutPreference(ctx context.Context, actor dygo.Actor, key string, 
 		if err == nil {
 			return nil
 		}
-		if !errors.As(err, &problem) || problem.Code != db.RecordErrorConstraintViolation || attempt == 1 {
+		if !errors.As(err, &problem) || problem.Code != dygo.RecordErrorConstraintViolation || attempt == 1 {
 			return err
 		}
 	}

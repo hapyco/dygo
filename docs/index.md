@@ -24,6 +24,9 @@ Use this index to find the right document for the task. The docs are kept in the
 - [Fixtures](fixtures.md) explains app-owned seed Records applied by `dygo db migrate`.
 - [Record Hooks](record-hooks.md) explains compiled app Record hooks and the `entities/<entity>/hooks.go` convention.
 - [App SDK](sdk.md) explains the Go package app code uses for hooks, Jobs, Record access, and Logs.
+- [Expense claims example](../examples/expenses/README.md) shows how to build and run a Business App with approvals and receipts.
+- [Entity action inputs](action-inputs.md) explains how to define inputs for Studio and the HTTP API.
+- [Record errors](record-errors.md) lists the errors that Apps can handle through the SDK.
 
 ## Run The Platform
 

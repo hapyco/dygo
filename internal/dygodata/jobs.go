@@ -69,12 +69,13 @@ func (d JobData) Retry(ctx context.Context, reference string, idempotencyKey str
 
 func (d JobData) executionFromStore(execution jobstore.Execution) dygo.JobExecution {
 	return dygo.JobExecution{
-		ID:      execution.ID,
-		AppName: execution.AppName,
-		JobName: execution.JobName,
-		Queue:   execution.Queue,
-		Attempt: execution.Attempts,
-		Payload: execution.Payload,
-		Jobs:    d,
+		ID:          execution.ID,
+		AppName:     execution.AppName,
+		JobName:     execution.JobName,
+		Queue:       execution.Queue,
+		Attempt:     execution.Attempts,
+		MaxAttempts: execution.MaxAttempts,
+		Payload:     execution.Payload,
+		Jobs:        d,
 	}
 }

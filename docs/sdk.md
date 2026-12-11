@@ -10,6 +10,8 @@ Everything under `internal/` is private framework implementation. App-owned hook
 
 The supported public package is `pkg/dygo`.
 
+Handle Record failures with the [public Record error contract](record-errors.md).
+
 ## SDK Vs HTTP API
 
 ```txt
@@ -107,11 +109,12 @@ metadata declares `is-private: true`; dygo reads `private-owner-field` and
 automatically constrains every operation to that actor's owner Record. Use
 `AsSystem` only for trusted system Entities and with a non-empty audit reason.
 
-Entity actions receive the actor and transaction-scoped Records, Jobs, Files,
+Entity actions receive the actor and transaction-scoped Records, Jobs, Imports, Files,
 Timeline, and Notifications services. Register one action on one Entity with
 `EntityActionRegistry.RegisterEntity`. Optional `confirm` text asks Studio to
 confirm before running the action. Set `danger` when the confirm dialog is
-destructive.
+destructive. Declare [Entity action inputs](action-inputs.md) to validate
+values and display the same Fields in Studio.
 
 `FileData` uploads, attaches, opens, and removes private files. `TimelineData`
 adds append-only comments and events to Core Activity.
@@ -128,6 +131,29 @@ record, err := dygo.CreateWithAttachments(ctx, call.Files, "expenses", "receipt"
     map[string]dygo.FileUpload{"document": upload},
 )
 ```
+
+## CSV imports
+
+Use `call.Imports` in an Entity action. The service checks the actor's create
+permission. An action rollback also cancels the staged Import and its Job.
+
+```go
+info, err := call.Imports.Start(ctx,
+    dygo.ImportTarget{App: "expenses", Entity: "department"},
+    csvReader,
+    dygo.ImportOptions{IdempotencyKey: requestKey},
+)
+if err != nil {
+    return nil, err
+}
+return info, nil
+```
+
+If `info.Replayed` is true, use the original Import. If `info.Duplicate` is
+true, ask the user before repeating the upload. To confirm, pass a fresh
+reader, a new key and `PreviousImportID: info.ID` in `dygo.ImportOptions`.
+Use `call.Imports.Status(ctx, info.ID)` to read the row outcomes. The worker
+can start after the action commits. See [repeat uploads](records.md#repeat-uploads).
 
 ## Jobs
 

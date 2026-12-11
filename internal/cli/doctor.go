@@ -22,7 +22,6 @@ import (
 	"github.com/hapyco/dygo/internal/project"
 	"github.com/hapyco/dygo/internal/queues"
 	routeplan "github.com/hapyco/dygo/internal/routes"
-	"github.com/hapyco/dygo/internal/runnergen"
 	"github.com/hapyco/dygo/internal/secrets"
 	"github.com/hapyco/dygo/internal/shape"
 	"github.com/hapyco/dygo/internal/studio"
@@ -136,7 +135,7 @@ func runDoctor(ctx context.Context, stdout io.Writer) error {
 		results = append(results,
 			checkRouteRegistry(entities, loadedPages),
 			checkFixtureFiles(ctx, root),
-			checkHookWiring(root),
+			checkHookWiring(root, apps, entities),
 		)
 	} else {
 		results = append(results,
@@ -252,38 +251,32 @@ func checkFixtureFiles(ctx context.Context, root string) doctorResult {
 	return doctorResult{Status: doctorPass, Name: "fixture files", Detail: fmt.Sprintf("%d files, %d records valid", plan.FileCount(), plan.RecordCount())}
 }
 
-func checkHookWiring(root string) doctorResult {
+func checkHookWiring(root string, apps []manifest.LoadedApp, entities []catalog.LoadedEntity) doctorResult {
 	if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
 		if os.IsNotExist(err) {
 			return doctorResult{Status: doctorSkip, Name: "hook wiring", Detail: "go.mod not found"}
 		}
 		return doctorResult{Status: doctorFail, Name: "hook wiring", Detail: fmt.Sprintf("stat go.mod: %v", err)}
 	}
-	hooks, err := hookgen.Discover(root)
+	runner := filepath.Join(root, "cmd", "dygo", "main.go")
+	current, err := os.ReadFile(runner)
+	if err != nil && !os.IsNotExist(err) {
+		return doctorResult{Status: doctorFail, Name: "hook wiring", Detail: fmt.Sprintf("read generated runner: %v", err)}
+	}
+	result, err := hookgen.CheckWiring(root, apps, entities, current)
 	if err != nil {
 		return doctorResult{Status: doctorFail, Name: "hook wiring", Detail: err.Error()}
 	}
-	jobFiles, err := runnergen.DiscoverJobs(root)
-	if err != nil {
-		return doctorResult{Status: doctorFail, Name: "hook wiring", Detail: err.Error()}
-	}
-	if _, err := os.Stat(filepath.Join(root, "cmd", "dygo", "main.go")); err != nil {
-		if os.IsNotExist(err) {
-			if len(hooks) == 0 && len(jobFiles) == 0 {
-				return doctorResult{Status: doctorSkip, Name: "hook wiring", Detail: "generated runner not found"}
-			}
-			return doctorResult{Status: doctorFail, Name: "hook wiring", Detail: "cmd/dygo/main.go is missing; run dygo hook sync"}
+	if current == nil {
+		if result.Hooks == 0 && result.Jobs == 0 && result.Actions == 0 {
+			return doctorResult{Status: doctorSkip, Name: "hook wiring", Detail: "generated runner not found"}
 		}
-		return doctorResult{Status: doctorFail, Name: "hook wiring", Detail: fmt.Sprintf("stat generated runner: %v", err)}
+		return doctorResult{Status: doctorFail, Name: "hook wiring", Detail: "cmd/dygo/main.go is missing; run dygo hook sync"}
 	}
-	problems, err := hookgen.Validate(root)
-	if err != nil {
-		return doctorResult{Status: doctorFail, Name: "hook wiring", Detail: err.Error()}
+	if len(result.Problems) > 0 {
+		return doctorResult{Status: doctorFail, Name: "hook wiring", Detail: strings.Join(result.Problems, "; ")}
 	}
-	if len(problems) > 0 {
-		return doctorResult{Status: doctorFail, Name: "hook wiring", Detail: strings.Join(problems, "; ")}
-	}
-	return doctorResult{Status: doctorPass, Name: "hook wiring", Detail: fmt.Sprintf("%d hook files, %d jobs wired", len(hooks), len(jobFiles))}
+	return doctorResult{Status: doctorPass, Name: "hook wiring", Detail: fmt.Sprintf("%d hook files, %d jobs, %d actions wired", result.Hooks, result.Jobs, result.Actions)}
 }
 
 func checkSchemaSnapshot(root string) doctorResult {

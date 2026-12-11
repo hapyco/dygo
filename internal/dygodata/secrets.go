@@ -2,7 +2,7 @@ package dygodata
 
 import (
 	"context"
-	"errors"
+
 	"github.com/hapyco/dygo/internal/db"
 	"github.com/hapyco/dygo/internal/permissions"
 	"github.com/hapyco/dygo/pkg/dygo"
@@ -37,17 +37,17 @@ func (d RecordData) DecryptSecret(ctx context.Context, appName, entity string, i
 	logErr := NewLogData(d.queryer).WriteLog(ctx, dygo.LogEntry{Type: dygo.TypeInfo, Source: dygo.SourceSDK, Title: "Record secret decryption", App: appName, Actor: actor, ReferenceEntity: appName + "." + entity, ReferenceRecordID: id, Metadata: map[string]any{"field": field, "reason": d.systemReason, "outcome": outcome}})
 	if logErr != nil {
 		if err != nil {
-			return "", err
+			return "", recordError(err)
 		}
-		return "", errors.New("record secret access audit failed")
+		return "", dygo.RecordError{Code: dygo.RecordErrorInternal, Message: "record secret access audit failed"}
 	}
-	return value, err
+	return value, recordError(err)
 }
 func (d RecordData) SecretStatus(ctx context.Context, appName, entity string, id int64) (dygo.SecretStatus, error) {
 	ctx = d.context(ctx)
 	store, err := d.scopedStore(ctx, appName, entity, permissions.ActionRead)
 	if err != nil {
-		return dygo.SecretStatus{}, err
+		return dygo.SecretStatus{}, recordError(err)
 	}
-	return store.SecretStatusByIdentity(ctx, appName, entity, id)
+	return recordResult(store.SecretStatusByIdentity(ctx, appName, entity, id))
 }

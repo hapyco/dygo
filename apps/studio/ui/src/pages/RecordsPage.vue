@@ -126,6 +126,7 @@ const actions = computed<PageHeaderAction[]>(() => {
       :entity="props.entity"
       :entity-label="entityLabel"
       :fields="entityMeta?.fields ?? []"
+      :naming="entityMeta?.naming"
       :system-fields="entityMeta?.['system-fields'] ?? []"
       :actions="entityMeta?.actions ?? []"
       :app-name="entityMeta?.app.name ?? ''"

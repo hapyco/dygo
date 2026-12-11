@@ -100,6 +100,57 @@ unknown, dygo keeps the files to protect a possible successful save.
 
 For saved Records and Single Entities, use the existing file upload endpoint.
 
+## CSV imports
+
+Use **Import CSV** in Studio or send a multipart request to
+`POST /api/v1/imports` with `app`, `entity`, and `file`. Start a worker with
+`dygo worker`. The submitter and Administrators can read progress and row
+errors at `GET /api/v1/imports/{id}`.
+
+Use unique Field names in the header and up to 50,000 data rows. Supply
+`name` for manual naming. Use Record names for Links. Empty cells omit the
+Field, so defaults and required Field rules apply. Exclude write-only Fields,
+fetched values and attachments. Use the Record form for a required attachment.
+
+Each row creates a Record. The worker checks the submitter's current access
+and saves each row outcome. A disabled account cannot create Records. If a row
+fails validation or violates a constraint, the worker continues. The Import
+shows **failed** even if some Records were created. Correct and upload only
+the failed rows.
+
+Workers lock the Import and commit up to 50 rows, their outcomes and progress
+in one transaction. If a Job fails before completion, retry that Job to resume
+from the last commit. The same Import skips completed rows. For external
+effects, use a Job with an idempotency key.
+
+### Repeat uploads
+
+Studio checks previous uploads by the same user to the same App and Entity.
+Select **View previous import** to see progress and errors. Select **Import
+again** only if you want to create Records again. Existing Records are never
+updated. Unique constraints still apply.
+
+The server computes a SHA-256 fingerprint from the mapped Field names and
+row values. Column order, file names, quoting and line endings do not affect
+the match. Row order matters. Run `dygo db migrate` after updating Core.
+Imports created before the migration have no fingerprint.
+
+Send a unique `Idempotency-Key` header with each new submission. Reuse it
+when retrying the same request. The key is optional and scoped to the same
+user, App and Entity. The response contains the Import summary.
+
+| HTTP response | Result |
+| --- | --- |
+| 202 | A new Import was queued. |
+| 200 with `replayed: true` | The key matches an accepted request. Use the original Import ID. |
+| 200 with `duplicate: true` | The content matches a previous Import. No new Job was queued. |
+| 409 | The key was used for other data or the confirmation does not match the upload. |
+
+After confirmation, send the same mapped file with a fresh key and the
+multipart field `previous-import` set to the returned ID. If another user
+session already confirmed that Import, the response shows the newer duplicate.
+See [CSV imports in the SDK](sdk.md#csv-imports).
+
 ## Field Names
 
 JSON uses dygo metadata names, not SQL column names.

@@ -1,0 +1,7 @@
+entity: department
+match: [code]
+records:
+  - name: Operations
+    code: OPS
+  - name: Finance
+    code: FIN

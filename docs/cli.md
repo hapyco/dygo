@@ -24,7 +24,7 @@ Project creation and upgrades, App installation, database operations, setup, and
 
 `dygo dev` keeps the stable backend ready URL on stdout and writes local development diagnostics to stderr, including the project root, environment, Studio dev server startup, external Studio target when supplied, and Vite output. Loopback URLs are displayed as `localhost`, but dygo may still bind services to `127.0.0.1` for deterministic local-only networking. It must not print raw database URLs or decrypted secret values.
 
-`dygo doctor` checks root/config, queue config, secrets, database connectivity, schema snapshot state, app, Entity, Job, and Schedule metadata, route conflicts, fixture validity, hook and Job runner wiring, generated project runner, Studio assets, and first-run setup state.
+`dygo doctor` checks root/config, queue config, secrets, database connectivity, schema snapshot state, app, Entity, Job, and Schedule metadata, route conflicts, fixture validity, Hook, Job and Entity action runner wiring, generated project runner, Studio assets, and first-run setup state.
 
 ## Database
 
@@ -50,8 +50,8 @@ Project creation and upgrades, App installation, database operations, setup, and
 
 - `dygo app` - Groups dygo app commands.
 - `dygo app list` - Lists discovered apps, versions, labels, and install locations.
-- `dygo app validate` - Validates app manifests, app paths, dependencies, and reserved app metadata.
-- `dygo app install <repository-url>` - Clones an App repository, validates it with the current project, copies it to `apps/<name>` without Git metadata, and updates generated Hook and Job runner wiring. The repository root must contain `app.yml`. Run `dygo db migrate` separately to change a database.
+- `dygo app validate` - Validates app manifests, app paths, dependencies, reserved app metadata, and action runner wiring.
+- `dygo app install <repository-url>` - Clones an App repository, validates it with the current project, copies it to `apps/<name>` without Git metadata, and updates generated Hook, Job and Entity action runner wiring. The repository root must contain `app.yml`. Run `dygo db migrate` separately to change a database.
 - `dygo app install <repository-url> --dry-run` - Clones and validates the App without writing project files.
 - `dygo app install <repository-url> --yes` - Installs the App and updates runner wiring without prompting.
 
@@ -78,8 +78,8 @@ Project creation and upgrades, App installation, database operations, setup, and
 
 - `dygo hook` - Groups hook inspection and maintenance commands.
 - `dygo hook list` - Lists discovered hook packages, Entity hook files, runner wiring status, and compiled hook registrations when available.
-- `dygo hook validate` - Validates hook file conventions, Job `Run` files, generated registrars, and runner wiring.
-- `dygo hook sync` - Updates generated project runner wiring for discovered app hook and Job packages without creating hook or Job files.
+- `dygo hook validate` - Validates hook file conventions, Job `Run` files, Entity action registrars, and runner wiring.
+- `dygo hook sync` - Updates generated project runner wiring for discovered app Hook, Job and Entity action packages without creating source files.
 - `dygo hook sync --dry-run` - Prints runner wiring changes without writing.
 
 ## Generate
@@ -93,11 +93,18 @@ Project creation and upgrades, App installation, database operations, setup, and
 - `dygo generate entity <app>/<entity> --no-access` - Skips the Entity access file.
 - `dygo generate collection <app>/<collection>` - Generates reusable collection row Entity metadata.
 - `dygo generate hook <app>/<entity>` - Adds Entity hook scaffolding and project runner wiring to an existing Entity.
+- `dygo generate action <app>/<entity>/<action>` - Adds an action starter and runner wiring. Use `--dry-run` to preview.
 - `dygo generate job <app>/<job>` - Adds Job metadata, a starter `run.go`, and project runner wiring.
 - `dygo generate page <app>/<page>` - Adds a Page bundle: YAML metadata, a Vue starter, and Page access.
 - `dygo generate page <app>/<page> --no-access` - Skips Page access metadata skeleton creation.
 - `dygo generate fixture <app>/<entity>` - Adds a fixture skeleton to an existing Entity.
 - `dygo generate test <app>/<entity>` - Adds Go test boilerplate for an existing Entity.
+
+Entity actions use `apps/<app>/entities/<entity>/actions/<action>/action.go`.
+Each action package exposes `Register(registry dygo.EntityActionRegistry) error`.
+The starter returns an error until the App supplies its business behavior.
+The handler belongs to the App and repeated generation never overwrites it.
+Use `dygo hook sync` after adding or removing action packages.
 
 Generated files are valid boilerplate, not empty placeholders. Generators do not overwrite custom files. `--force` overwrites dygo-generated files only.
 

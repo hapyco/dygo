@@ -1,0 +1,9 @@
+label: Department
+name:
+  strategy: manual
+fields:
+  - name: code
+    label: Code
+    type: text
+    required: true
+    unique: true

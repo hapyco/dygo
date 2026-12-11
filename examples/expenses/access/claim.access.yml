@@ -1,0 +1,11 @@
+policy:
+  - role: expense-employee
+    can: [read, create]
+    when:
+      record.employee.user: actor.user
+    fields:
+      deny-write: [status, decision-note]
+  - role: expense-manager
+    can: [read, approve, reject]
+    when:
+      record.employee.manager: actor.user

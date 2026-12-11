@@ -161,7 +161,8 @@ func writeFileError(w http.ResponseWriter, err error) {
 		return
 	}
 	var recordErr db.RecordError
-	if errors.As(err, &recordErr) {
+	var publicRecordErr dygo.RecordError
+	if errors.As(err, &recordErr) || errors.As(err, &publicRecordErr) {
 		writeRecordError(w, err)
 		return
 	}

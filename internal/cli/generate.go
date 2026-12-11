@@ -3,7 +3,9 @@ package cli
 import (
 	"fmt"
 	"io"
+	"strings"
 
+	"github.com/hapyco/dygo/internal/actiongen"
 	scaffold "github.com/hapyco/dygo/internal/generate"
 	"github.com/hapyco/dygo/internal/hookgen"
 	"github.com/hapyco/dygo/internal/jobgen"
@@ -19,6 +21,7 @@ func newGenerateCommand(stdout io.Writer) *cobra.Command {
 	cmd.AddCommand(newGenerateEntityCommand(stdout))
 	cmd.AddCommand(newGenerateCollectionCommand(stdout))
 	cmd.AddCommand(newGenerateHookCommand(stdout))
+	cmd.AddCommand(newGenerateActionCommand(stdout))
 	cmd.AddCommand(newGenerateJobCommand(stdout))
 	cmd.AddCommand(newGeneratePageCommand(stdout))
 	cmd.AddCommand(newGenerateFixtureCommand(stdout))
@@ -156,6 +159,37 @@ func newGenerateHookCommand(stdout io.Writer) *cobra.Command {
 		},
 	}
 	addScaffoldWriteFlags(cmd, &dryRun, &force)
+	return cmd
+}
+
+func newGenerateActionCommand(stdout io.Writer) *cobra.Command {
+	var dryRun bool
+	cmd := &cobra.Command{
+		Use:   "action <app>/<entity>/<action>",
+		Short: "Generate an Entity action and runner wiring",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			parts := strings.Split(args[0], "/")
+			if len(parts) != 3 {
+				return fmt.Errorf("target %q must use <app>/<entity>/<action>", args[0])
+			}
+			root, err := workingRootPath()
+			if err != nil {
+				return err
+			}
+			result, err := actiongen.Generate(root, parts[0], parts[1], parts[2], dryRun)
+			if err != nil {
+				return fmt.Errorf("generate action: %w", err)
+			}
+			if _, err := fmt.Fprintf(stdout, "action: %s (%s)\nrunner: %s (%s)\n",
+				relToHooksRoot(root, result.ActionFile), result.ActionStatus,
+				relToHooksRoot(root, result.RunnerFile), result.RunnerStatus); err != nil {
+				return fmt.Errorf("write generate output: %w", err)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "print changes without writing")
 	return cmd
 }
 

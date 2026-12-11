@@ -1,12 +1,18 @@
 package cli
 
 import (
+	"bytes"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
+	"strings"
 	"text/tabwriter"
 
+	"github.com/hapyco/dygo/internal/app/manifest"
+	"github.com/hapyco/dygo/internal/hookgen"
 	"github.com/hapyco/dygo/internal/project"
+	"github.com/hapyco/dygo/internal/runnergen"
 	"github.com/spf13/cobra"
 )
 
@@ -73,10 +79,49 @@ func newAppsValidateCommand(stdout io.Writer) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if err := validateActionWiring(root, apps); err != nil {
+				return err
+			}
 			if _, err := fmt.Fprintf(stdout, "%d apps are valid\n", len(apps)); err != nil {
 				return fmt.Errorf("write apps validation output: %w", err)
 			}
 			return nil
 		},
 	}
+}
+
+// A custom runner owns its own wiring. Manifest-only projects do not
+// need Entity metadata or a generated runner.
+func validateActionWiring(root string, apps []manifest.LoadedApp) error {
+	if _, err := os.Stat(filepath.Join(root, "go.mod")); os.IsNotExist(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	current, err := os.ReadFile(filepath.Join(root, "cmd", "dygo", "main.go"))
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("read runner: %w", err)
+	}
+	if current != nil && !runnergen.IsGeneratedSource(current) {
+		return nil
+	}
+	hasActions, err := runnergen.HasActionPackages(root, apps)
+	if err != nil {
+		return err
+	}
+	if !hasActions && !bytes.Contains(current, []byte("EntityActions:")) {
+		return nil
+	}
+	entities, err := project.LoadEntities(apps)
+	if err != nil {
+		return err
+	}
+	check, err := hookgen.CheckWiring(root, apps, entities, current)
+	if err != nil {
+		return fmt.Errorf("validate action wiring: %w", err)
+	}
+	if len(check.Problems) > 0 {
+		return fmt.Errorf("validate action wiring: %s", strings.Join(check.Problems, "; "))
+	}
+	return nil
 }

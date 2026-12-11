@@ -50,11 +50,13 @@ const props = withDefaults(defineProps<{
   modelValue: RecordData
   fieldErrors?: Record<string, string>
   disabled?: boolean
+  showRelatedActions?: boolean
 }>(), {
   form: null,
   record: null,
   fieldErrors: () => ({}),
   disabled: false,
+  showRelatedActions: true,
 })
 
 const emit = defineEmits<{
@@ -302,6 +304,7 @@ function isReadonlyField(field: MetadataField): boolean {
                   :field="field"
                   :model-value="textValue(modelValue[field.name])"
                   :current-values="modelValue"
+                  :show-related-actions="showRelatedActions"
                   :exclude-subtree="tree?.['parent-field'] === field.name ? textValue(record?.name) : ''"
                   :required="field.required"
                   :disabled="disabled"

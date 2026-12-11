@@ -109,6 +109,13 @@ export type EntityActionDefinition = {
   selection: 'record' | 'selection' | 'collection'
   confirm?: string
   danger?: boolean
+  inputs?: EntityActionInput[]
+}
+
+export type EntityActionInput = Pick<MetadataField, 'name' | 'label' | 'type' | 'studio' | 'value-kind'> & {
+  required?: boolean
+  default?: unknown
+  options?: unknown
 }
 
 type MetadataRequestOptions = {

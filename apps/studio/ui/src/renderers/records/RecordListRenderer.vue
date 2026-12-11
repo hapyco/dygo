@@ -8,13 +8,14 @@ import { ArrowDown, ArrowUp, Check, Download, Play, Settings2, X } from '@lucide
 import { Button, Checkbox, IconButton, Input, Popover } from '@/design'
 import DataTable from '@/design/organisms/DataTable.vue'
 import type { DataTableRowKey, DataTableSort, DataTableState } from '@/design/types'
-import type { EntityActionDefinition, MetadataField, MetadataFilterOperator } from '@/features/metadata/metadata.api'
+import type { EntityActionDefinition, MetadataField, MetadataFilterOperator, MetadataNaming } from '@/features/metadata/metadata.api'
 import type { RecordListPolicy } from '@/features/platform/platform.api'
 import { usePlatformConfigQuery } from '@/features/platform/platform.query'
 import { useDialog } from '@/features/dialogs/use-dialog'
 import { useToast } from '@/features/toasts/use-toast'
 import { queryClient } from '@/app/query'
 import { entityActionConfirm, entityActionDisabledReason } from '@/features/records/entity-actions'
+import { recordInputFields } from '@/features/records/system-fields'
 import { recordListQueryKey } from '@/features/records/record-list.query'
 import { exportRecordsCSV, listRecords, type RecordData } from '@/features/records/records.api'
 import { useExecuteRecordActionMutation } from '@/features/records/record-actions.query'
@@ -32,6 +33,7 @@ import PageToolbar from '@/shell/PageToolbar.vue'
 import { statusForError, storeError } from '@/stores/status'
 import { buildRecordListColumns } from './columns'
 import CSVImportPanel from './CSVImportPanel.vue'
+import EntityActionDialog from './EntityActionDialog.vue'
 import FilterFieldPicker from './FilterFieldPicker.vue'
 import FilterValueInput from './FilterValueInput.vue'
 import SavedFiltersMenu from '@/features/saved-filters/SavedFiltersMenu.vue'
@@ -46,6 +48,7 @@ const props = defineProps<{
   entityLabel: string
   fields: MetadataField[]
   systemFields?: MetadataField[]
+  naming?: MetadataNaming
   readOnly?: boolean
   actions?: EntityActionDefinition[]
   appName: string
@@ -90,8 +93,15 @@ const pageSize = ref(0)
 const selectedRowKeys = ref<DataTableRowKey[]>([])
 const viewRevision = ref(0)
 const selectedAction = ref('')
+const pendingAction = ref<EntityActionDefinition | null>(null)
+const pendingRecords = ref<number[]>([])
 const exporting = ref(false)
 const importOpen = ref(false)
+const importFields = computed(() => {
+  const fields = recordInputFields(props.fields, props.systemFields ?? [], props.naming)
+  if (fields.some((field) => field.required && field.type === 'attachment')) return []
+  return fields.filter((field) => field.stored && !field['write-only'] && !field.fetch && field.type !== 'attachment')
+})
 const actionMutation = useExecuteRecordActionMutation()
 const dialog = useDialog()
 const toast = useToast()
@@ -152,7 +162,7 @@ type OrderingOption = {
 }
 
 const columns = computed(() => buildRecordListColumns(props.fields, props.systemFields ?? []))
-const availableActions = computed(() => (props.actions ?? []).filter((action) => action.selection !== 'collection'))
+const availableActions = computed(() => props.actions ?? [])
 const selectedRecordIDs = computed(() => selectedRowKeys.value.flatMap((key) => {
   const id = Number(key)
   return Number.isInteger(id) && id > 0 ? [id] : []
@@ -224,7 +234,9 @@ const selectedRecords = computed(() => {
 })
 const canRunSelectedAction = computed(() => {
   const action = selectedActionDefinition.value
-  if (!action || selectedRecordIDs.value.length === 0 || actionMutation.isPending.value) return false
+  if (!action || actionMutation.isPending.value) return false
+  if (action.selection === 'collection') return true
+  if (selectedRecordIDs.value.length === 0) return false
   if (!(action.selection === 'selection' || selectedRecordIDs.value.length === 1)) return false
   return selectedRecords.value.every((record) => !entityActionDisabledReason(props.entityKey, action.name, record))
 })
@@ -831,8 +843,14 @@ function filterTokenKey(filter: Omit<ActiveRecordFilter, 'id'>): string {
 
 async function runSelectedAction() {
   const action = selectedActionDefinition.value
-  const records = selectedRecordIDs.value
   if (!action || !canRunSelectedAction.value) return
+  const records = action.selection === 'collection' ? [] : [...selectedRecordIDs.value]
+
+  if (action.inputs?.length) {
+    pendingRecords.value = records
+    pendingAction.value = action
+    return
+  }
 
   const confirm = entityActionConfirm(action)
   if (confirm) {
@@ -849,13 +867,21 @@ async function runSelectedAction() {
   }
 
   try {
-    await actionMutation.mutateAsync({ entity: props.entity, action: action.name, records })
-    selectedRowKeys.value = []
-    await queryClient.invalidateQueries({ queryKey: recordListQueryKey(props.entity, { pageSize: pageSize.value, sort: effectiveListSort.value, filters: listQuery.value.filters }) })
-    toast.success(`${action.label} complete`)
+    await executeSelectedAction(action, records, {})
   } catch (error) {
     toast.error(`${action.label} failed`, error instanceof Error ? error.message : 'The action could not be completed.')
   }
+}
+
+async function executeSelectedAction(action: EntityActionDefinition, records: number[], input: RecordData) {
+  await actionMutation.mutateAsync({ entity: props.entity, action: action.name, records, input })
+  selectedRowKeys.value = []
+  await queryClient.invalidateQueries({ queryKey: recordListQueryKey(props.entity, { pageSize: pageSize.value, sort: effectiveListSort.value, filters: listQuery.value.filters }) })
+  toast.success(`${action.label} complete`)
+}
+
+async function runPendingAction(input: RecordData) {
+  if (pendingAction.value) await executeSelectedAction(pendingAction.value, pendingRecords.value, input)
 }
 
 async function exportCSV() {
@@ -880,6 +906,15 @@ async function exportCSV() {
 </script>
 
 <template>
+  <EntityActionDialog
+    :action="pendingAction"
+    :entity="entity"
+    :app-name="appName"
+    :entity-key="entityKey"
+    :busy="actionMutation.isPending.value"
+    :run="runPendingAction"
+    @close="pendingAction = null; actionMutation.reset()"
+  />
   <section class="record-list-renderer" aria-label="Record list view">
     <PageToolbar v-if="showToolbar">
       <template #left>
@@ -973,7 +1008,7 @@ async function exportCSV() {
           <Download :size="13" :stroke-width="1.9" aria-hidden="true" />
           Export CSV
         </Button>
-        <Button v-if="!readOnly" variant="ghost" size="sm" @click="importOpen = !importOpen">
+        <Button v-if="!readOnly && importFields.length" variant="ghost" size="sm" @click="importOpen = !importOpen">
           Import CSV
         </Button>
         <Popover
@@ -1067,7 +1102,7 @@ async function exportCSV() {
       :entity="entity"
       :app-name="appName"
       :entity-key="entityKey"
-      :fields="fields"
+      :fields="importFields"
       @close="importOpen = false"
       @imported="() => { recordsQuery.refetch(); viewRevision++ }"
     />

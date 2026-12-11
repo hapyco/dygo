@@ -158,8 +158,8 @@ func TestNewRecordHookRegistryExposesTransactionalRecordData(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run() error = %v, want nil", err)
 	}
-	if dataErr == nil || !strings.Contains(dataErr.Error(), "metadata lookup failed") {
-		t.Fatalf("Records.Get() error = %v, want queryer-backed metadata error", dataErr)
+	if !dygo.IsRecordError(dataErr, dygo.RecordErrorInternal) || strings.Contains(dataErr.Error(), queryer.err.Error()) {
+		t.Fatalf("Records.Get() error = %v, want a public error without the query cause", dataErr)
 	}
 	if queryer.rowCalls != 1 {
 		t.Fatalf("queryer row calls = %d, want Records.Get to use hook queryer", queryer.rowCalls)

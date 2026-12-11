@@ -1,26 +1,17 @@
 package server
 
 import (
-	"context"
-	"errors"
-	"io"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/hapyco/dygo/internal/auth"
-	"github.com/hapyco/dygo/internal/db"
-	importsvc "github.com/hapyco/dygo/internal/imports"
-	"github.com/hapyco/dygo/internal/permissions"
 	"github.com/hapyco/dygo/pkg/dygo"
 )
 
-// ImportStore starts durable CSV imports.
-type ImportStore interface {
-	Start(context.Context, dygo.Actor, importsvc.Target, io.Reader) (importsvc.Info, error)
-	Status(context.Context, dygo.Actor, int64) (importsvc.Info, error)
-}
+// ImportStore binds the SDK import service to the authenticated user.
+type ImportStore func(dygo.Actor) dygo.ImportData
 
 type importHandler struct{ imports ImportStore }
 
@@ -44,7 +35,7 @@ func (h importHandler) status(w http.ResponseWriter, r *http.Request) {
 		writeImportError(w, dygo.ActionError{Code: "invalid_request", Message: "import id must be positive"})
 		return
 	}
-	info, err := h.imports.Status(r.Context(), dygo.Actor{UserID: user.ID, Email: user.Email, Administrator: user.Administrator}, id)
+	info, err := h.imports(dygo.Actor{UserID: user.ID, Email: user.Email, Administrator: user.Administrator}).Status(r.Context(), id)
 	if err != nil {
 		writeImportError(w, err)
 		return
@@ -76,35 +67,28 @@ func (h importHandler) start(w http.ResponseWriter, r *http.Request) {
 		writeImportError(w, dygo.ActionError{Code: "invalid_request", Message: "only CSV files are supported"})
 		return
 	}
-	info, err := h.imports.Start(r.Context(), dygo.Actor{UserID: user.ID, Email: user.Email, Administrator: user.Administrator}, importsvc.Target{App: r.FormValue("app"), Entity: r.FormValue("entity")}, file)
+	options := dygo.ImportOptions{IdempotencyKey: r.Header.Get("Idempotency-Key")}
+	if previous := r.PostFormValue("previous-import"); previous != "" {
+		options.PreviousImportID, err = strconv.ParseInt(previous, 10, 64)
+		if err != nil || options.PreviousImportID <= 0 {
+			writeImportError(w, dygo.ActionError{Code: "invalid_request", Message: "previous-import must be a positive Import ID"})
+			return
+		}
+	}
+	actor := dygo.Actor{UserID: user.ID, Email: user.Email, Administrator: user.Administrator}
+	target := dygo.ImportTarget{App: r.FormValue("app"), Entity: r.FormValue("entity")}
+	info, err := h.imports(actor).Start(r.Context(), target, file, options)
 	if err != nil {
 		writeImportError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusAccepted, dataEnvelope{Data: info})
+	status := http.StatusAccepted
+	if info.Duplicate || info.Replayed {
+		status = http.StatusOK
+	}
+	writeJSON(w, status, dataEnvelope{Data: info})
 }
 
 func writeImportError(w http.ResponseWriter, err error) {
-	var actionErr dygo.ActionError
-	if errors.As(err, &actionErr) {
-		status := http.StatusInternalServerError
-		if actionErr.Code == "invalid_request" {
-			status = http.StatusBadRequest
-		} else if actionErr.Code == "permission_denied" {
-			status = http.StatusForbidden
-		}
-		writeErrorEnvelope(w, status, actionErr.Code, actionErr.Message, actionErr.Details)
-		return
-	}
-	var permissionErr permissions.Error
-	if errors.As(err, &permissionErr) {
-		writePermissionError(w, err)
-		return
-	}
-	var recordErr db.RecordError
-	if errors.As(err, &recordErr) {
-		writeRecordError(w, err)
-		return
-	}
-	writeErrorEnvelope(w, http.StatusInternalServerError, "internal_error", "import failed", nil)
+	writeActionError(w, err, "import failed")
 }

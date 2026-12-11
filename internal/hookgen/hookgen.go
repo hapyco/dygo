@@ -178,45 +178,91 @@ func Discover(root string) ([]HookFile, error) {
 	return runnergen.DiscoverHooks(root)
 }
 
+// WiringCheck describes static runner validation.
+type WiringCheck struct {
+	Hooks    int
+	Jobs     int
+	Actions  int
+	Problems []string
+}
+
+// CheckWiring validates generated runner wiring using already loaded metadata.
+func CheckWiring(root string, apps []manifest.LoadedApp, entities []catalog.LoadedEntity, current []byte) (WiringCheck, error) {
+	modulePath, err := runnergen.ReadModulePath(root)
+	if err != nil {
+		return WiringCheck{}, err
+	}
+	hooks, err := runnergen.CollectHookFiles(root, modulePath, apps, entities, runnergen.HookTarget{})
+	if err != nil {
+		return WiringCheck{}, err
+	}
+	jobs, err := runnergen.CollectJobFiles(root, modulePath, apps, runnergen.JobTarget{})
+	if err != nil {
+		return WiringCheck{}, err
+	}
+	actions, err := runnergen.CollectActionFiles(root, modulePath, apps, entities, runnergen.ActionTarget{})
+	if err != nil {
+		return WiringCheck{}, err
+	}
+	result := WiringCheck{Hooks: len(hooks), Jobs: len(jobs), Actions: len(actions)}
+	for _, hook := range hooks {
+		if !hook.HasRegister {
+			result.Problems = append(result.Problems, fmt.Sprintf("%s: hook file must expose Register(registry dygo.RecordHookRegistry) error", filepath.ToSlash(hook.Path)))
+		}
+	}
+	for _, job := range jobs {
+		if !job.HasRun {
+			result.Problems = append(result.Problems, fmt.Sprintf("%s: job runner file must expose Run(ctx context.Context, job dygo.JobExecution) error", filepath.ToSlash(job.Path)))
+		}
+	}
+	for _, action := range actions {
+		if !action.HasRegister {
+			result.Problems = append(result.Problems, fmt.Sprintf("%s: action file must expose Register(registry dygo.EntityActionRegistry) error", filepath.ToSlash(action.Path)))
+		}
+	}
+	runnerFile := filepath.Join(root, "cmd", "dygo", "main.go")
+	if current == nil {
+		result.Problems = append(result.Problems, fmt.Sprintf("%s is missing; run dygo hook sync", filepath.ToSlash(runnerFile)))
+		return result, nil
+	}
+	if !runnergen.IsGeneratedSource(current) {
+		result.Problems = append(result.Problems, fmt.Sprintf("%s exists and is not dygo-generated; add wiring manually:\n%s", runnerFile, runnergen.UpgradeManualSnippet()))
+		return result, nil
+	}
+	expected, err := runnergen.RenderSource(hooks, jobs, actions)
+	if err != nil {
+		return WiringCheck{}, err
+	}
+	if !bytes.Equal(current, expected) {
+		result.Problems = append(result.Problems, fmt.Sprintf("%s is out of date; run dygo hook sync", filepath.ToSlash(runnerFile)))
+	}
+	return result, nil
+}
+
 // Validate reports static hook convention and runner wiring problems.
 func Validate(root string) ([]string, error) {
 	root = filepath.Clean(root)
-	hookFiles, err := Discover(root)
+	if err := runnergen.RequireGeneratedProjectRoot(root); err != nil {
+		return nil, err
+	}
+	apps, err := project.LoadApps(root)
 	if err != nil {
 		return nil, err
 	}
-	var problems []string
-	for _, hook := range hookFiles {
-		if !hook.HasRegister {
-			problems = append(problems, fmt.Sprintf("%s: hook file must expose Register(registry dygo.RecordHookRegistry) error", filepath.ToSlash(hook.Path)))
-		}
-	}
-	jobFiles, err := runnergen.DiscoverJobs(root)
+	entities, err := project.LoadEntities(apps)
 	if err != nil {
 		return nil, err
 	}
-	for _, job := range jobFiles {
-		if !job.HasRun {
-			problems = append(problems, fmt.Sprintf("%s: job runner file must expose Run(ctx context.Context, job dygo.JobExecution) error", filepath.ToSlash(job.Path)))
-		}
+	runner := filepath.Join(root, "cmd", "dygo", "main.go")
+	current, err := os.ReadFile(runner)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, fmt.Errorf("read runner file %s: %w", runner, err)
 	}
-	update, err := RenderRunner(root)
+	result, err := CheckWiring(root, apps, entities, current)
 	if err != nil {
-		problems = append(problems, err.Error())
-		return problems, nil
+		return nil, err
 	}
-	current, err := os.ReadFile(update.RunnerFile)
-	if err != nil {
-		if os.IsNotExist(err) {
-			problems = append(problems, fmt.Sprintf("%s is missing; run dygo hook sync", filepath.ToSlash(update.RunnerFile)))
-			return problems, nil
-		}
-		return nil, fmt.Errorf("read runner file %s: %w", update.RunnerFile, err)
-	}
-	if !bytes.Equal(current, update.Source) {
-		problems = append(problems, fmt.Sprintf("%s is out of date; run dygo hook sync", filepath.ToSlash(update.RunnerFile)))
-	}
-	return problems, nil
+	return result.Problems, nil
 }
 
 func findApp(apps []manifest.LoadedApp, appName string) (manifest.LoadedApp, bool) {

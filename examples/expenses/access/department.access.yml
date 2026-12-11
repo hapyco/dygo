@@ -1,0 +1,5 @@
+policy:
+  - role: expense-employee
+    can: [read]
+  - role: expense-manager
+    can: [read, create, update]

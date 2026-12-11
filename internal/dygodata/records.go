@@ -3,7 +3,6 @@ package dygodata
 
 import (
 	"context"
-	"fmt"
 	"strings"
 
 	"github.com/hapyco/dygo/internal/db"
@@ -54,7 +53,7 @@ func (d RecordData) store() db.RecordStore {
 
 func (d RecordData) scopedStore(ctx context.Context, appName string, entity string, action permissions.Action) (db.RecordStore, error) {
 	if d.systemMode && d.systemReason == "" {
-		return db.RecordStore{}, fmt.Errorf("system Record access reason is required")
+		return db.RecordStore{}, dygo.RecordError{Code: dygo.RecordErrorInvalidRequest, Message: "system Record access reason is required"}
 	}
 	store := d.store()
 	if d.privateMode {
@@ -113,11 +112,11 @@ func (d RecordData) List(ctx context.Context, appName string, entity string, par
 	ctx = d.context(ctx)
 	store, err := d.scopedStore(ctx, appName, entity, permissions.ActionRead)
 	if err != nil {
-		return dygo.RecordListResult{}, err
+		return dygo.RecordListResult{}, recordError(err)
 	}
 	result, err := store.ListRecordsByIdentity(ctx, appName, entity, dbRecordListParams(params))
 	if err != nil {
-		return dygo.RecordListResult{}, err
+		return dygo.RecordListResult{}, recordError(err)
 	}
 	return dygo.RecordListResult{
 		Records: dygoRecords(result.Records),
@@ -132,9 +131,9 @@ func (d RecordData) Count(ctx context.Context, appName string, entity string, pa
 	ctx = d.context(ctx)
 	store, err := d.scopedStore(ctx, appName, entity, permissions.ActionRead)
 	if err != nil {
-		return 0, err
+		return 0, recordError(err)
 	}
-	return store.CountRecordsByIdentity(ctx, appName, entity, dbRecordListParams(params))
+	return recordResult(store.CountRecordsByIdentity(ctx, appName, entity, dbRecordListParams(params)))
 }
 
 // Exists reports whether at least one Record matches, ignoring pagination.
@@ -142,9 +141,9 @@ func (d RecordData) Exists(ctx context.Context, appName string, entity string, p
 	ctx = d.context(ctx)
 	store, err := d.scopedStore(ctx, appName, entity, permissions.ActionRead)
 	if err != nil {
-		return false, err
+		return false, recordError(err)
 	}
-	return store.ExistsRecordsByIdentity(ctx, appName, entity, dbRecordListParams(params))
+	return recordResult(store.ExistsRecordsByIdentity(ctx, appName, entity, dbRecordListParams(params)))
 }
 
 // Aggregate evaluates supported aggregate expressions over matching Records.
@@ -152,9 +151,9 @@ func (d RecordData) Aggregate(ctx context.Context, appName string, entity string
 	ctx = d.context(ctx)
 	store, err := d.scopedStore(ctx, appName, entity, permissions.ActionRead)
 	if err != nil {
-		return nil, err
+		return nil, recordError(err)
 	}
-	return store.AggregateRecordsByIdentity(ctx, appName, entity, params)
+	return recordResult(store.AggregateRecordsByIdentity(ctx, appName, entity, params))
 }
 
 // GroupBy evaluates grouped aggregate expressions over matching Records.
@@ -162,9 +161,9 @@ func (d RecordData) GroupBy(ctx context.Context, appName string, entity string, 
 	ctx = d.context(ctx)
 	store, err := d.scopedStore(ctx, appName, entity, permissions.ActionRead)
 	if err != nil {
-		return nil, err
+		return nil, recordError(err)
 	}
-	return store.GroupRecordsByIdentity(ctx, appName, entity, params)
+	return recordResult(store.GroupRecordsByIdentity(ctx, appName, entity, params))
 }
 
 // Lock returns matching Records in deterministic order and locks them with SELECT FOR UPDATE.
@@ -177,11 +176,11 @@ func (d RecordData) Lock(ctx context.Context, appName string, entity string, par
 	}
 	store, err := d.scopedStore(ctx, appName, entity, action)
 	if err != nil {
-		return dygo.RecordListResult{}, err
+		return dygo.RecordListResult{}, recordError(err)
 	}
 	result, err := store.LockRecordsByIdentity(ctx, appName, entity, dbRecordListParams(params))
 	if err != nil {
-		return dygo.RecordListResult{}, err
+		return dygo.RecordListResult{}, recordError(err)
 	}
 	return dygo.RecordListResult{Records: dygoRecords(result.Records), Limit: result.Limit, Offset: result.Offset, Count: result.Count}, nil
 }
@@ -211,13 +210,10 @@ func (d RecordData) Get(ctx context.Context, appName string, entity string, id i
 	ctx = d.context(ctx)
 	store, err := d.scopedStore(ctx, appName, entity, permissions.ActionRead)
 	if err != nil {
-		return nil, err
+		return nil, recordError(err)
 	}
 	record, err := store.GetRecordByIdentity(ctx, appName, entity, id)
-	if err != nil {
-		return nil, err
-	}
-	return dygo.Record(record), nil
+	return dygo.Record(record), recordError(err)
 }
 
 // Find returns one Record matching metadata-backed fields.
@@ -225,13 +221,10 @@ func (d RecordData) Find(ctx context.Context, appName string, entity string, mat
 	ctx = d.context(ctx)
 	store, err := d.scopedStore(ctx, appName, entity, permissions.ActionRead)
 	if err != nil {
-		return nil, err
+		return nil, recordError(err)
 	}
 	record, err := store.FindRecordByIdentity(ctx, appName, entity, db.RecordInput(match))
-	if err != nil {
-		return nil, err
-	}
-	return dygo.Record(record), nil
+	return dygo.Record(record), recordError(err)
 }
 
 // Create creates one Record by app/entity identity.
@@ -239,13 +232,10 @@ func (d RecordData) Create(ctx context.Context, appName string, entity string, i
 	ctx = d.context(ctx)
 	store, err := d.scopedStore(ctx, appName, entity, permissions.ActionCreate)
 	if err != nil {
-		return nil, err
+		return nil, recordError(err)
 	}
 	record, err := store.CreateRecordByIdentity(ctx, appName, entity, db.RecordInput(input))
-	if err != nil {
-		return nil, err
-	}
-	return dygo.Record(record), nil
+	return dygo.Record(record), recordError(err)
 }
 
 // Update updates one Record by app/entity identity and row ID.
@@ -253,13 +243,10 @@ func (d RecordData) Update(ctx context.Context, appName string, entity string, i
 	ctx = d.context(ctx)
 	store, err := d.scopedStore(ctx, appName, entity, permissions.ActionUpdate)
 	if err != nil {
-		return nil, err
+		return nil, recordError(err)
 	}
 	record, err := store.UpdateRecordByIdentity(ctx, appName, entity, id, db.RecordInput(input))
-	if err != nil {
-		return nil, err
-	}
-	return dygo.Record(record), nil
+	return dygo.Record(record), recordError(err)
 }
 
 // Delete deletes one Record by app/entity identity and row ID.
@@ -267,33 +254,33 @@ func (d RecordData) Delete(ctx context.Context, appName string, entity string, i
 	ctx = d.context(ctx)
 	store, err := d.scopedStore(ctx, appName, entity, permissions.ActionDelete)
 	if err != nil {
-		return err
+		return recordError(err)
 	}
-	return store.DeleteRecordByIdentity(ctx, appName, entity, id)
+	return recordError(store.DeleteRecordByIdentity(ctx, appName, entity, id))
 }
 
 // Transaction runs fn with a RecordData view bound to one PostgreSQL transaction.
 func (d RecordData) Transaction(ctx context.Context, fn dygo.RecordTransactionFunc) error {
 	if fn == nil {
-		return fmt.Errorf("record transaction function is required")
+		return dygo.RecordError{Code: dygo.RecordErrorInvalidRequest, Message: "record transaction function is required"}
 	}
 	if d.systemMode && d.systemReason == "" {
-		return fmt.Errorf("system Record access reason is required")
+		return dygo.RecordError{Code: dygo.RecordErrorInvalidRequest, Message: "system Record access reason is required"}
 	}
 	beginner, ok := d.queryer.(interface {
 		Begin(context.Context) (pgx.Tx, error)
 	})
 	if !ok {
-		return fmt.Errorf("record transaction requires a database transaction beginner")
+		return dygo.RecordError{Code: dygo.RecordErrorInternal, Message: "record transaction is unavailable"}
 	}
 	tx, err := beginner.Begin(d.context(ctx))
 	if err != nil {
-		return fmt.Errorf("begin record transaction: %w", err)
+		return recordError(db.RecordError{Code: db.RecordErrorInternal, Message: "begin record transaction failed", Err: err})
 	}
 	committed := false
 	defer func() {
 		if !committed {
-			_ = tx.Rollback(ctx)
+			_ = tx.Rollback(context.WithoutCancel(ctx))
 		}
 	}()
 	transactional := d
@@ -302,7 +289,7 @@ func (d RecordData) Transaction(ctx context.Context, fn dygo.RecordTransactionFu
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit record transaction: %w", err)
+		return recordError(db.RecordError{Code: db.RecordErrorInternal, Message: "commit record transaction failed", Err: err})
 	}
 	committed = true
 	return nil

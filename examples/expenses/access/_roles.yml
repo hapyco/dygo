@@ -1,0 +1,5 @@
+roles:
+  - name: expense-employee
+    label: Expense Employee
+  - name: expense-manager
+    label: Expense Manager

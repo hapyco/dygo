@@ -1,0 +1,23 @@
+label: Employee
+name:
+  strategy: manual
+fields:
+  - name: user
+    label: User
+    type: link
+    required: true
+    options:
+      app: core
+      entity: user
+  - name: department
+    label: Department
+    type: link
+    required: true
+    options:
+      entity: department
+  - name: manager
+    label: Manager
+    type: link
+    options:
+      app: core
+      entity: user

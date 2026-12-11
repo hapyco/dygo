@@ -23,6 +23,7 @@ const props = withDefaults(defineProps<{
   disabled?: boolean
   readonly?: boolean
   excludeSubtree?: string
+  showRelatedActions?: boolean
 }>(), {
   modelValue: '',
   currentValues: () => ({}),
@@ -31,6 +32,7 @@ const props = withDefaults(defineProps<{
   required: false,
   disabled: false,
   readonly: false,
+  showRelatedActions: true,
 })
 
 const emit = defineEmits<{
@@ -212,7 +214,7 @@ function displayValue(record: RecordData, displayField?: string): string {
             @update:model-value="updateSearch"
           />
           <IconButton
-            v-if="modelValue"
+            v-if="showRelatedActions && modelValue"
             label="Open related record"
             variant="ghost"
             @click="emit('open-related', modelValue)"
@@ -220,7 +222,7 @@ function displayValue(record: RecordData, displayField?: string): string {
             <ExternalLink :size="14" stroke-width="1.8" aria-hidden="true" />
           </IconButton>
           <IconButton
-            v-if="!readonly"
+            v-if="showRelatedActions && !readonly"
             label="Create related record"
             variant="ghost"
             :disabled="disabled"

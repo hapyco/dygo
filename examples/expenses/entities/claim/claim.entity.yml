@@ -1,0 +1,33 @@
+label: Expense Claim
+name:
+  strategy: series
+  pattern: 'EXP-{YYYY}-{#####}'
+fields:
+  - name: employee
+    label: Employee
+    type: link
+    required: true
+    options:
+      entity: employee
+  - name: description
+    label: Description
+    type: text
+    required: true
+  - name: amount
+    label: Amount
+    type: currency
+    required: true
+  - name: receipt
+    label: Receipt
+    type: attachment
+    required: true
+  - name: status
+    label: Status
+    type: select
+    required: true
+    default: Pending
+    options:
+      values: [Pending, Approved, Rejected]
+  - name: decision-note
+    label: Decision Note
+    type: long-text

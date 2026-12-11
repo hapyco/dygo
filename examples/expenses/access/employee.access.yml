@@ -1,0 +1,9 @@
+policy:
+  - role: expense-employee
+    can: [read]
+    when:
+      record.user: actor.user
+  - role: expense-manager
+    can: [read]
+    when:
+      record.manager: actor.user

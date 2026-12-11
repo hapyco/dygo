@@ -223,7 +223,7 @@ func Serve(ctx context.Context, options Options) error {
 			options.Files = filedata.NewService(pool, blobs, dygodata.NewJobData(jobs), checker, options.RecordHooks)
 		}
 		if options.Imports == nil {
-			options.Imports = importsvc.NewService(pool, dygodata.NewJobData(jobs), checker)
+			options.Imports = func(actor dygo.Actor) dygo.ImportData { return importsvc.NewService(pool, actor) }
 		}
 		if options.ActionRegistry != nil {
 			options.EntityActions = entityactions.Executor{DB: pool, Registry: options.ActionRegistry, RecordHooks: options.RecordHooks, Authorizer: checker, Files: options.Files}
@@ -875,7 +875,22 @@ func (h metadataHandler) getEntityMeta(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.actions != nil {
-		meta.Actions = h.actions.Definitions(meta.App.Name, meta.Key)
+		actor := dygo.Actor{UserID: user.ID, Email: user.Email, Administrator: user.Administrator}
+		meta.Actions = nil
+		for _, action := range h.actions.Definitions(meta.App.Name, meta.Key) {
+			err := h.permissions.Authorize(r.Context(), dygo.PermissionRequest{
+				Actor: actor, Resource: dygo.Resource{Kind: dygo.ResourceEntity, App: meta.App.Name, Name: meta.Key},
+				Action: dygo.Action(action.Name),
+			})
+			if permissions.IsDenied(err) {
+				continue
+			}
+			if err != nil {
+				writePermissionError(w, err)
+				return
+			}
+			meta.Actions = append(meta.Actions, action)
+		}
 	}
 	writeJSON(w, http.StatusOK, dataEnvelope{Data: meta})
 }
@@ -1079,13 +1094,18 @@ func decodeEntityActionRequest(r *http.Request) (entityActionRequest, error) {
 }
 
 func writeEntityActionError(w http.ResponseWriter, err error) {
+	writeActionError(w, err, "Entity action failed")
+}
+
+func writeActionError(w http.ResponseWriter, err error, fallback string) {
 	var permissionErr permissions.Error
 	if errors.As(err, &permissionErr) {
 		writePermissionError(w, err)
 		return
 	}
 	var recordErr db.RecordError
-	if errors.As(err, &recordErr) {
+	var publicRecordErr dygo.RecordError
+	if errors.As(err, &recordErr) || errors.As(err, &publicRecordErr) {
 		writeRecordError(w, err)
 		return
 	}
@@ -1095,7 +1115,7 @@ func writeEntityActionError(w http.ResponseWriter, err error) {
 	}
 	var actionErr dygo.ActionError
 	if !errors.As(err, &actionErr) {
-		writeErrorEnvelope(w, http.StatusInternalServerError, "internal_error", "Entity action failed", nil)
+		writeErrorEnvelope(w, http.StatusInternalServerError, "internal_error", fallback, nil)
 		return
 	}
 	status := http.StatusInternalServerError
@@ -1111,7 +1131,7 @@ func writeEntityActionError(w http.ResponseWriter, err error) {
 	case "permission_denied":
 		status = http.StatusForbidden
 	case "internal_error":
-		actionErr.Message = "Entity action failed"
+		actionErr.Message = fallback
 		actionErr.Details = nil
 	}
 	writeErrorEnvelope(w, status, actionErr.Code, actionErr.Message, actionErr.Details)
@@ -1649,8 +1669,12 @@ func writePermissionError(w http.ResponseWriter, err error) {
 func writeRecordError(w http.ResponseWriter, err error) {
 	var recordErr db.RecordError
 	if !errors.As(err, &recordErr) {
-		writeErrorEnvelope(w, http.StatusInternalServerError, "internal_error", "record request failed", nil)
-		return
+		var public dygo.RecordError
+		if !errors.As(err, &public) {
+			writeErrorEnvelope(w, http.StatusInternalServerError, "internal_error", "record request failed", nil)
+			return
+		}
+		recordErr = db.RecordError{Code: public.Code, Message: public.Message, Details: public.Details}
 	}
 	status := http.StatusInternalServerError
 	message := recordErr.Message
@@ -1666,6 +1690,8 @@ func writeRecordError(w http.ResponseWriter, err error) {
 		status = http.StatusConflict
 	case db.RecordErrorPermissionDenied:
 		status = http.StatusForbidden
+	case dygo.RecordErrorUnavailable:
+		status = http.StatusServiceUnavailable
 	case db.RecordErrorInternal:
 		status = http.StatusInternalServerError
 		message = "record request failed"
