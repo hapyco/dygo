@@ -1,7 +1,7 @@
 # Dygo Stack
 
 - Go - Core framework, CLI, HTTP server, database runtime, and app SDK.
-- PostgreSQL - Primary relational database for metadata, records, auth, and framework state.
+- PostgreSQL 18 - Primary relational database for metadata, records, auth, and framework state.
 - SQL - Schema sync, migrations, metadata storage, and record querying.
 - YAML - Project config, app manifests, entity metadata, fixtures, and explicit patches.
 - Cobra - CLI command framework for `dygo`.

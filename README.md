@@ -77,8 +77,8 @@ See the [Documentation Index](docs/index.md) for the full reference.
 Requirements:
 
 - Go 1.26.2+
-- PostgreSQL for database-backed commands and runtime tests
-- Node.js only when working on Studio UI assets
+- PostgreSQL 18 for database-backed commands and runtime tests
+- Node.js 24 and pnpm 12.5.1 for Studio development
 
 Useful focused checks:
 

@@ -1,6 +1,6 @@
 # Database
 
-dygo uses PostgreSQL as its platform database in v1.
+Use PostgreSQL 18 for development and testing.
 
 Database credentials live in encrypted environment secrets. This includes local development.
 
