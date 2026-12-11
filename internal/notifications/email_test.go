@@ -18,9 +18,18 @@ func TestEmailJobSendsAndMarksNotification(t *testing.T) {
 	now := time.Date(2026, time.August, 31, 12, 0, 0, 0, time.UTC)
 	payload := json.RawMessage(`{"notification-id":7}`)
 
-	err := EmailJob(mailer, func() time.Time { return now })(context.Background(), dygo.JobExecution{Payload: payload, Records: records})
-	if err != nil {
-		t.Fatalf("EmailJob() error = %v", err)
+	delivery := EmailDelivery{Mailer: UnavailableMailer{}, Now: func() time.Time { return now }}
+	registry := &emailRegistry{}
+	if err := delivery.Register(registry); err != nil {
+		t.Fatal(err)
+	}
+	execution := dygo.JobExecution{Payload: payload, Records: records}
+	if err := registry.handler(t.Context(), execution); err == nil || records.emailedAt != "" {
+		t.Fatalf("unconfigured delivery: error = %v, emailed-at = %q", err, records.emailedAt)
+	}
+	delivery.Mailer = mailer
+	if err := registry.handler(t.Context(), execution); err != nil {
+		t.Fatal(err)
 	}
 	if mailer.calls != 1 || mailer.recipient != "person@example.com" {
 		t.Fatalf("mailer calls = %d recipient = %q", mailer.calls, mailer.recipient)
@@ -35,7 +44,8 @@ func TestEmailJobSkipsAlreadySentNotification(t *testing.T) {
 		"id": int64(7), "send-email": true, "emailed-at": "2026-08-31T12:00:00Z",
 	}}
 	mailer := &recordingMailer{}
-	err := EmailJob(mailer, time.Now)(context.Background(), dygo.JobExecution{
+	delivery := EmailDelivery{Mailer: mailer, Now: time.Now}
+	err := EmailJob.Handler(delivery.deliver)(context.Background(), dygo.JobExecution{
 		Payload: json.RawMessage(`{"notification-id":7}`), Records: records,
 	})
 	if err != nil {
@@ -44,6 +54,13 @@ func TestEmailJobSkipsAlreadySentNotification(t *testing.T) {
 	if mailer.calls != 0 {
 		t.Fatalf("mailer calls = %d, want 0", mailer.calls)
 	}
+}
+
+type emailRegistry struct{ handler dygo.JobFunc }
+
+func (r *emailRegistry) RegisterJob(_, _ string, handler dygo.JobFunc) error {
+	r.handler = handler
+	return nil
 }
 
 type recordingMailer struct {

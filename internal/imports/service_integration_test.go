@@ -39,7 +39,7 @@ func TestPostgresImportWorkerPersistsOutcomesWithCurrentActorPermissions(t *test
 		t.Fatal(err)
 	}
 	service := NewService(pool, dygodata.NewJobData(jobs), permissions.NewChecker(pool))
-	registry, err := jobruntime.NewRegistry([]dygo.JobRegistrar{JobRegistrar()})
+	registry, err := jobruntime.NewRegistry([]dygo.JobRegistrar{RegisterJob})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -73,41 +73,48 @@ func (UnavailableMailer) Send(context.Context, string, string, string) error {
 	return fmt.Errorf("SMTP is not configured")
 }
 
-// EmailJob returns the system Job handler for notification email delivery.
-func EmailJob(mailer Mailer, now func() time.Time) dygo.JobFunc {
-	if mailer == nil {
-		mailer = UnavailableMailer{}
+// EmailPayload identifies the notification to deliver without copying its contents.
+type EmailPayload struct {
+	NotificationID int64 `json:"notification-id"`
+}
+
+// EmailJob is shared by the notification outbox and the worker.
+var EmailJob = dygo.NewTypedJob[EmailPayload]("core", "send-notification-email")
+
+// EmailDelivery binds the compiled Job to the worker's mail configuration.
+type EmailDelivery struct {
+	Mailer Mailer
+	Now    func() time.Time
+}
+
+// Register adds the email handler to the same registry as App Jobs.
+func (d *EmailDelivery) Register(registry dygo.JobRegistry) error {
+	return EmailJob.Register(registry, d.deliver)
+}
+
+func (d *EmailDelivery) deliver(ctx context.Context, execution dygo.JobExecution, payload EmailPayload) error {
+	if payload.NotificationID <= 0 {
+		return fmt.Errorf("notification email payload must contain a positive notification-id")
 	}
-	if now == nil {
-		now = time.Now
-	}
-	return func(ctx context.Context, execution dygo.JobExecution) error {
-		var payload struct {
-			NotificationID int64 `json:"notification-id"`
-		}
-		if err := json.Unmarshal(execution.Payload, &payload); err != nil || payload.NotificationID <= 0 {
-			return fmt.Errorf("notification email payload must contain a positive notification-id")
-		}
-		record, err := execution.Records.Get(ctx, "core", "notification", payload.NotificationID)
-		if err != nil {
-			return err
-		}
-		if emailedAt, _ := record["emailed-at"].(string); strings.TrimSpace(emailedAt) != "" {
-			return nil
-		}
-		if requested, _ := record["send-email"].(bool); !requested {
-			return nil
-		}
-		recipient, _ := record["recipient"].(string)
-		title, _ := record["title"].(string)
-		message, _ := record["message"].(string)
-		if err := mailer.Send(ctx, recipient, title, message); err != nil {
-			return err
-		}
-		encoded, _ := json.Marshal(now().UTC().Format(time.RFC3339))
-		_, err = execution.Records.Update(ctx, "core", "notification", payload.NotificationID, dygo.RecordInput{"emailed-at": encoded})
+	record, err := execution.Records.Get(ctx, "core", "notification", payload.NotificationID)
+	if err != nil {
 		return err
 	}
+	if emailedAt, _ := record["emailed-at"].(string); strings.TrimSpace(emailedAt) != "" {
+		return nil
+	}
+	if requested, _ := record["send-email"].(bool); !requested {
+		return nil
+	}
+	recipient, _ := record["recipient"].(string)
+	title, _ := record["title"].(string)
+	message, _ := record["message"].(string)
+	if err := d.Mailer.Send(ctx, recipient, title, message); err != nil {
+		return err
+	}
+	encoded, _ := json.Marshal(d.Now().UTC().Format(time.RFC3339))
+	_, err = execution.Records.Update(ctx, "core", "notification", payload.NotificationID, dygo.RecordInput{"emailed-at": encoded})
+	return err
 }
 
 func cleanHeader(value string) string {

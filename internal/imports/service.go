@@ -20,16 +20,11 @@ const (
 	coreApp       = "core"
 	importEntity  = "import"
 	rowEntity     = "import-row"
-	processJob    = "process-import"
 	maxImportRows = 50000
 )
 
 type authorizer interface {
 	Can(context.Context, permissions.Request) error
-}
-
-type jobEnqueuer interface {
-	Enqueue(context.Context, string, string, json.RawMessage, dygo.EnqueueOptions) (dygo.JobExecution, error)
 }
 
 // Target identifies the Entity populated by an import.
@@ -63,12 +58,12 @@ type RowInfo struct {
 type Service struct {
 	queryer db.RecordQueryer
 	store   db.RecordStore
-	jobs    jobEnqueuer
+	jobs    dygo.JobData
 	auth    authorizer
 }
 
 // NewService returns an importer backed by Core Import metadata.
-func NewService(queryer db.RecordQueryer, jobs jobEnqueuer, auth authorizer) Service {
+func NewService(queryer db.RecordQueryer, jobs dygo.JobData, auth authorizer) Service {
 	return Service{queryer: queryer, store: db.NewRecordStoreWithHookPolicy(queryer, db.RecordMutationHooksNone), jobs: jobs, auth: auth}
 }
 
@@ -180,8 +175,8 @@ func (s Service) start(ctx context.Context, actor dygo.Actor, target Target, inp
 			return Info{}, err
 		}
 	}
-	payload, _ := json.Marshal(processPayload{ImportID: importID, ImportName: importName, Target: target, Actor: actor})
-	if _, err := s.jobs.Enqueue(ctx, coreApp, processJob, payload, dygo.EnqueueOptions{IdempotencyKey: "import:" + importName}); err != nil {
+	payload := processPayload{ImportID: importID, ImportName: importName, Target: target, Actor: actor}
+	if _, err := processJob.Enqueue(ctx, s.jobs, payload, dygo.EnqueueOptions{IdempotencyKey: "import:" + importName}); err != nil {
 		return Info{}, err
 	}
 	return Info{ID: importID, Name: importName, Target: target, Status: "queued", TotalRows: len(rows)}, nil
@@ -222,13 +217,6 @@ func (s Service) Status(ctx context.Context, actor dygo.Actor, id int64) (Info, 
 	return info, nil
 }
 
-// JobRegistrar registers the durable import processor used by dygo workers.
-func JobRegistrar() dygo.JobRegistrar {
-	return func(registry dygo.JobRegistry) error {
-		return registry.RegisterJob(coreApp, processJob, process)
-	}
-}
-
 type processPayload struct {
 	ImportID   int64      `json:"import-id"`
 	ImportName string     `json:"import-name"`
@@ -236,9 +224,15 @@ type processPayload struct {
 	Actor      dygo.Actor `json:"actor"`
 }
 
-func process(ctx context.Context, job dygo.JobExecution) error {
-	var payload processPayload
-	if err := json.Unmarshal(job.Payload, &payload); err != nil || payload.ImportID <= 0 || payload.ImportName == "" || payload.Target.App == "" || payload.Target.Entity == "" {
+var processJob = dygo.NewTypedJob[processPayload](coreApp, "process-import")
+
+// RegisterJob registers the durable import processor used by dygo workers.
+func RegisterJob(registry dygo.JobRegistry) error {
+	return processJob.Register(registry, process)
+}
+
+func process(ctx context.Context, job dygo.JobExecution, payload processPayload) error {
+	if payload.ImportID <= 0 || payload.ImportName == "" || payload.Target.App == "" || payload.Target.Entity == "" {
 		return fmt.Errorf("import job payload is invalid")
 	}
 	system := job.Records

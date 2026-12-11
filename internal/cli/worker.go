@@ -32,7 +32,7 @@ var openWorkerPool = func(ctx context.Context, databaseURL string) (workerPool, 
 	return pgxpool.New(ctx, databaseURL)
 }
 
-func newWorkerCommand(ctx context.Context, stdout, stderr io.Writer, recordHooks *db.RecordHookRegistry, jobRegistry *jobruntime.Registry) *cobra.Command {
+func newWorkerCommand(ctx context.Context, stdout, stderr io.Writer, recordHooks *db.RecordHookRegistry, jobRegistry *jobruntime.Registry, emailDelivery *notifications.EmailDelivery) *cobra.Command {
 	envName := string(secrets.EnvironmentDevelopment)
 	queueNames := []string{}
 	concurrency := 0
@@ -54,9 +54,7 @@ func newWorkerCommand(ctx context.Context, stdout, stderr io.Writer, recordHooks
 			if err != nil {
 				return err
 			}
-			if err := jobRegistry.RegisterJob("core", "send-notification-email", notifications.EmailJob(mailer, time.Now)); err != nil {
-				return fmt.Errorf("register notification email Job: %w", err)
-			}
+			emailDelivery.Mailer = mailer
 			queueConfig, err := queues.Load(root)
 			if err != nil {
 				return err

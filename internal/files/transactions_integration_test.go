@@ -139,7 +139,9 @@ func TestTransactionsRollbackMetadataWhenEnqueueFails(t *testing.T) {
 	if executions != 1 {
 		t.Fatalf("notifications = %d, want one", executions)
 	}
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM "job_execution" WHERE idempotency_key = $1`, "notification-email:"+created.Name).Scan(&executions); err != nil {
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM "job_execution"
+		WHERE idempotency_key = $1 AND payload = jsonb_build_object('notification-id', $2::bigint)`,
+		"notification-email:"+created.Name, created.ID).Scan(&executions); err != nil {
 		t.Fatal(err)
 	}
 	if executions != 1 {

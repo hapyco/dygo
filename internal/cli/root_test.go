@@ -12,12 +12,9 @@ import (
 	"testing"
 
 	"github.com/hapyco/dygo/internal/access"
-	actionruntime "github.com/hapyco/dygo/internal/actions"
 	"github.com/hapyco/dygo/internal/auth"
 	"github.com/hapyco/dygo/internal/db"
 	"github.com/hapyco/dygo/internal/fixtures"
-	recordhooks "github.com/hapyco/dygo/internal/hooks"
-	jobruntime "github.com/hapyco/dygo/internal/jobs/runtime"
 	"github.com/hapyco/dygo/internal/migration"
 	"github.com/hapyco/dygo/internal/permissions"
 	"github.com/hapyco/dygo/internal/secrets"
@@ -561,11 +558,7 @@ func TestRunWithOptionsPassesRecordHooksToServe(t *testing.T) {
 	t.Chdir(root)
 
 	registrarCalled := false
-	var gotOptions server.Options
-	err := runWithOptionsForTest(context.Background(), []string{"serve"}, strings.NewReader(""), io.Discard, io.Discard, func(_ context.Context, options server.Options) error {
-		gotOptions = options
-		return nil
-	}, Options{
+	deps, err := newCommandDependencies(Options{
 		RecordHooks: []dygo.RecordHookRegistrar{
 			func(registry dygo.RecordHookRegistry) error {
 				registrarCalled = true
@@ -576,7 +569,15 @@ func TestRunWithOptionsPassesRecordHooksToServe(t *testing.T) {
 		},
 	})
 	if err != nil {
-		t.Fatalf("runWithOptionsForTest(serve) error = %v, want nil", err)
+		t.Fatal(err)
+	}
+	var gotOptions server.Options
+	deps.serve = func(_ context.Context, options server.Options) error {
+		gotOptions = options
+		return nil
+	}
+	if err := execute(context.Background(), []string{"serve"}, strings.NewReader(""), io.Discard, io.Discard, deps); err != nil {
+		t.Fatal(err)
 	}
 	if !registrarCalled {
 		t.Fatal("registrar was not called")
@@ -2492,27 +2493,12 @@ func noopDatabaseChecker(context.Context, string) error {
 type databaseChecker func(context.Context, string) error
 
 type checkBackedDatabaseRunner struct {
-	check   databaseChecker
-	manager databaseRunner
+	databaseRunner
+	check databaseChecker
 }
 
 func (r checkBackedDatabaseRunner) Check(ctx context.Context, databaseURL string) error {
-	if r.check != nil {
-		return r.check(ctx, databaseURL)
-	}
-	return r.manager.Check(ctx, databaseURL)
-}
-
-func (r checkBackedDatabaseRunner) Exists(ctx context.Context, databaseURL string) (db.DatabaseStatus, error) {
-	return r.manager.Exists(ctx, databaseURL)
-}
-
-func (r checkBackedDatabaseRunner) Create(ctx context.Context, databaseURL string) (db.DatabaseResult, error) {
-	return r.manager.Create(ctx, databaseURL)
-}
-
-func (r checkBackedDatabaseRunner) Drop(ctx context.Context, databaseURL string) (db.DatabaseResult, error) {
-	return r.manager.Drop(ctx, databaseURL)
+	return r.check(ctx, databaseURL)
 }
 
 func noopDatabaseRunner() *fakeDatabaseRunner {
@@ -2520,17 +2506,15 @@ func noopDatabaseRunner() *fakeDatabaseRunner {
 }
 
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, serve serveRunner, checkDatabase databaseChecker) error {
-	migrator := db.NewMigrator()
-	sync := projectMigrator{
-		Migrator: migrator,
-		lifecycle: migration.Runner{
-			Migrator: migrator,
-		},
+	deps, err := newCommandDependencies(Options{})
+	if err != nil {
+		return err
 	}
-	return execute(ctx, args, stdin, stdout, stderr, commandDependencies{
-		serve: serve, database: checkBackedDatabaseRunner{check: checkDatabase, manager: db.NewManager(migrator)}, sync: sync,
-		setup: defaultAdminSetupRunner{}, fixture: defaultFixtureRunner{}, access: defaultAccessRunner{},
-	})
+	deps.serve = serve
+	if checkDatabase != nil {
+		deps.database = checkBackedDatabaseRunner{databaseRunner: deps.database, check: checkDatabase}
+	}
+	return execute(ctx, args, stdin, stdout, stderr, deps)
 }
 
 func runWithServices(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, serve serveRunner, database databaseRunner, sync schemaSyncRunner) error {
@@ -2542,39 +2526,17 @@ func runWithServicesAndSetup(ctx context.Context, args []string, stdin io.Reader
 }
 
 func runWithServicesAndSetupAndFixtures(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, serve serveRunner, database databaseRunner, sync schemaSyncRunner, setup adminSetupRunner, fixture fixtureRunner) error {
-	return runWithServicesAndSetupAndFixturesAndAccessAndHooks(ctx, args, stdin, stdout, stderr, serve, database, sync, setup, fixture, defaultAccessRunner{}, nil, nil, nil)
-}
-
-func runWithServicesAndSetupAndFixturesAndAccessAndHooks(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, serve serveRunner, database databaseRunner, sync schemaSyncRunner, setup adminSetupRunner, fixture fixtureRunner, access accessRunner, recordHooks *db.RecordHookRegistry, actionRegistry *actionruntime.Registry, jobRegistry *jobruntime.Registry) error {
+	deps, err := newCommandDependencies(Options{})
+	if err != nil {
+		return err
+	}
 	if fake, ok := sync.(*fakeSchemaSyncRunner); ok {
 		fake.fixture = fixture
-		fake.access = access
+		fake.access = deps.access
 	}
-	return execute(ctx, args, stdin, stdout, stderr, commandDependencies{
-		serve: serve, database: database, sync: sync, setup: setup, fixture: fixture, access: access,
-		recordHooks: recordHooks, actionRegistry: actionRegistry, jobRegistry: jobRegistry,
-	})
-}
-
-func runWithOptionsForTest(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, serve serveRunner, options Options) error {
-	migrator := db.NewMigrator()
-	recordHooks, err := recordhooksForTest(options.RecordHooks)
-	if err != nil {
-		return err
-	}
-	jobRegistry, err := jobruntime.NewRegistry(options.Jobs)
-	if err != nil {
-		return err
-	}
-	actionRegistry, err := actionruntime.NewRegistry(options.EntityActions)
-	if err != nil {
-		return err
-	}
-	return runWithServicesAndSetupAndFixturesAndAccessAndHooks(ctx, args, stdin, stdout, stderr, serve, noopDatabaseRunner(), projectMigrator{Migrator: migrator, lifecycle: migration.Runner{Migrator: migrator}}, &fakeAdminSetupRunner{}, &fakeFixtureRunner{}, defaultAccessRunner{}, recordHooks, actionRegistry, jobRegistry)
-}
-
-func recordhooksForTest(registrars []dygo.RecordHookRegistrar) (*db.RecordHookRegistry, error) {
-	return recordhooks.NewRecordHookRegistry(registrars)
+	deps.serve, deps.database, deps.sync = serve, database, sync
+	deps.setup, deps.fixture = setup, fixture
+	return execute(ctx, args, stdin, stdout, stderr, deps)
 }
 
 func withDoctorRuntimePool(t *testing.T, pool *fakeDoctorRuntimePool) {

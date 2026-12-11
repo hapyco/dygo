@@ -37,10 +37,6 @@ func migrationCodeValidator(hooks *db.RecordHookRegistry, jobs *jobruntime.Regis
 			}
 		}
 		for _, job := range metadata.Jobs {
-			// The worker binds this Core handler to the environment mailer at startup.
-			if job.AppName == "core" && job.Job.Name == "send-notification-email" {
-				continue
-			}
 			if !jobs.HasJob(job.AppName, job.Job.Name) {
 				return fmt.Errorf("App %s Job %s is not compiled; run dygo hook sync and build the project runner", job.AppName, job.Job.Name)
 			}

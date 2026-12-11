@@ -9,11 +9,9 @@ import (
 
 	"github.com/hapyco/dygo/internal/db"
 	jobstore "github.com/hapyco/dygo/internal/jobs/store"
-	notificationstore "github.com/hapyco/dygo/internal/notifications"
+	"github.com/hapyco/dygo/internal/notifications"
 	"github.com/hapyco/dygo/pkg/dygo"
 )
-
-const notificationEmailJob = "send-notification-email"
 
 // NotificationData persists in-app notifications and their transactional email outbox jobs.
 type NotificationData struct {
@@ -66,7 +64,7 @@ func (d NotificationData) send(ctx context.Context, message dygo.NotificationMes
 	if message.DeepLink == "" {
 		message.DeepLink = "/"
 	}
-	message.DeepLink = notificationstore.SafeDeepLink(message.DeepLink)
+	message.DeepLink = notifications.SafeDeepLink(message.DeepLink)
 	locked, err := d.records.Lock(ctx, "core", "user", dygo.RecordListParams{
 		Limit:   1,
 		Filters: []dygo.RecordFilter{{Field: "name", Operator: "eq", Value: message.Recipient}},
@@ -102,11 +100,8 @@ func (d NotificationData) send(ctx context.Context, message dygo.NotificationMes
 	if d.jobs == nil {
 		return dygo.NotificationReceipt{}, fmt.Errorf("notification email queue is unavailable")
 	}
-	payload, err := json.Marshal(map[string]any{"notification-id": receipt.ID})
-	if err != nil {
-		return dygo.NotificationReceipt{}, err
-	}
-	_, err = d.jobs.Enqueue(ctx, "core", notificationEmailJob, payload, dygo.EnqueueOptions{
+	payload := notifications.EmailPayload{NotificationID: receipt.ID}
+	_, err = notifications.EmailJob.Enqueue(ctx, d.jobs, payload, dygo.EnqueueOptions{
 		IdempotencyKey: "notification-email:" + receipt.Name,
 	})
 	if err != nil {

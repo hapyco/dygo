@@ -279,9 +279,15 @@ dygo db migrate --yes
 
 Administrator bypasses permission checks and can also run the actions.
 
-## Framework Notification Email
+## Core Jobs
 
-Core defines `core/send-notification-email`. `NotificationData.Send` queues this Job in the same transaction that creates the in-app Notification. The handler reads SMTP settings from `dygo.yml` and encrypted credential references for the selected worker environment. It retries independently through the normal Job policy and records `emailed-at` after a successful send.
+Core uses the public [TypedJob API](sdk.md#jobs) for CSV imports, file cleanup, and notification email. Each Job uses one payload type to queue and process work. During migration, dygo checks that the runner includes each Job handler.
+
+For automatic history cleanup, see [Job Execution Retention](queues.md#job-execution-retention).
+
+### Framework Notification Email
+
+Core defines `core/send-notification-email`. `NotificationData.Send` queues this Job in the same transaction that creates the in-app Notification. The worker reads SMTP settings from `dygo.yml` and encrypted credential references for the selected worker environment. It retries independently through the normal Job policy and records `emailed-at` after a successful send.
 
 ## Implementation Map
 
@@ -298,6 +304,5 @@ pkg/dygo/runtime              - project runner options for compiled Jobs
 ## Coming Soon
 
 - Dedicated Studio Job and Schedule operation screens.
-- Retention policy for old succeeded and failed executions.
 - Optional stale-work metadata if handler-level freshness checks become repetitive.
 - Queue-level rate limits or dead-letter policy.

@@ -16,7 +16,7 @@ func TestCleanupJobRemovesPrivateBlob(t *testing.T) {
 		t.Fatal(err)
 	}
 	registry := &testJobRegistry{}
-	if err := CleanupJobRegistrar()(registry); err != nil {
+	if err := RegisterCleanupJob(registry); err != nil {
 		t.Fatalf("register cleanup job: %v", err)
 	}
 	payload, _ := json.Marshal(cleanupPayload{Path: path})

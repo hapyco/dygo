@@ -27,6 +27,7 @@ import (
 	"github.com/hapyco/dygo/internal/jobs/executionactions"
 	jobruntime "github.com/hapyco/dygo/internal/jobs/runtime"
 	"github.com/hapyco/dygo/internal/migration"
+	"github.com/hapyco/dygo/internal/notifications"
 	"github.com/hapyco/dygo/internal/permissions"
 	"github.com/hapyco/dygo/internal/recordsecret"
 	"github.com/hapyco/dygo/internal/secrets"
@@ -85,6 +86,7 @@ type commandDependencies struct {
 	recordHooks    *db.RecordHookRegistry
 	actionRegistry *entityactions.Registry
 	jobRegistry    *jobruntime.Registry
+	emailDelivery  *notifications.EmailDelivery
 }
 
 // Options configures dygo CLI runtime extensions.
@@ -134,14 +136,34 @@ func newCommandDependencies(options Options) (commandDependencies, error) {
 	if err != nil {
 		return commandDependencies{}, fmt.Errorf("configure Entity actions: %w", err)
 	}
-	jobRegistrars := append([]dygo.JobRegistrar{filedata.CleanupJobRegistrar(), importsvc.JobRegistrar()}, options.Jobs...)
+	emailDelivery := &notifications.EmailDelivery{Mailer: notifications.UnavailableMailer{}, Now: time.Now}
+	jobRegistrars := append([]dygo.JobRegistrar{
+		filedata.RegisterCleanupJob,
+		importsvc.RegisterJob,
+		emailDelivery.Register,
+	}, options.Jobs...)
 	jobRegistry, err := jobruntime.NewRegistry(jobRegistrars)
 	if err != nil {
 		return commandDependencies{}, fmt.Errorf("configure jobs: %w", err)
 	}
 	return commandDependencies{
-		serve: server.Serve, database: db.NewManager(migrator), sync: projectMigrator{Migrator: migrator, lifecycle: migration.Runner{Migrator: migrator, RecordHooks: recordHooks, ValidateCode: migrationCodeValidator(recordHooks, jobRegistry)}}, setup: defaultAdminSetupRunner{}, fixture: defaultFixtureRunner{recordHooks: recordHooks},
-		access: defaultAccessRunner{}, recordHooks: recordHooks, actionRegistry: actionRegistry, jobRegistry: jobRegistry,
+		serve:    server.Serve,
+		database: db.NewManager(migrator),
+		sync: projectMigrator{
+			Migrator: migrator,
+			lifecycle: migration.Runner{
+				Migrator:     migrator,
+				RecordHooks:  recordHooks,
+				ValidateCode: migrationCodeValidator(recordHooks, jobRegistry),
+			},
+		},
+		setup:          defaultAdminSetupRunner{},
+		fixture:        defaultFixtureRunner{recordHooks: recordHooks},
+		access:         defaultAccessRunner{},
+		recordHooks:    recordHooks,
+		actionRegistry: actionRegistry,
+		jobRegistry:    jobRegistry,
+		emailDelivery:  emailDelivery,
 	}, nil
 }
 
@@ -256,7 +278,7 @@ func newRootCommand(ctx context.Context, stdin io.Reader, stdout, stderr io.Writ
 	root.AddCommand(newGenerateCommand(stdout))
 	root.AddCommand(newRouteCommand(stdout))
 	root.AddCommand(newSecretCommand(ctx, stdin, stdout, stderr))
-	root.AddCommand(newWorkerCommand(ctx, stdout, stderr, dependencies.recordHooks, dependencies.jobRegistry))
+	root.AddCommand(newWorkerCommand(ctx, stdout, stderr, dependencies.recordHooks, dependencies.jobRegistry, dependencies.emailDelivery))
 
 	return root, nil
 }

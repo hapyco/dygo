@@ -12,9 +12,34 @@ import (
 
 	"github.com/hapyco/dygo/internal/jobs"
 	jobstore "github.com/hapyco/dygo/internal/jobs/store"
+	"github.com/hapyco/dygo/internal/project"
 	"github.com/hapyco/dygo/internal/queues"
 	"github.com/hapyco/dygo/internal/secrets"
 )
+
+func TestCoreJobsRegisteredBeforeWorkerStartup(t *testing.T) {
+	deps, err := newCommandDependencies(Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadata, err := project.LoadRuntimeMetadata(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundCore := false
+	for _, job := range metadata.Jobs {
+		if job.AppName != "core" {
+			continue
+		}
+		foundCore = true
+		if !deps.jobRegistry.HasJob(job.AppName, job.Job.Name) {
+			t.Errorf("missing handler for %s/%s", job.AppName, job.Job.Name)
+		}
+	}
+	if !foundCore {
+		t.Fatal("expected Core Job metadata")
+	}
+}
 
 func TestJobExecutionRunCommandEnqueuesExecution(t *testing.T) {
 	root := t.TempDir()

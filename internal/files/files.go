@@ -23,7 +23,6 @@ import (
 const (
 	coreApp       = "core"
 	coreEntity    = "file"
-	cleanupJob    = "delete-file-blob"
 	maxFileSize   = 100 << 20
 	storageKeyLen = 24
 )
@@ -39,10 +38,6 @@ type blobPathProvider interface {
 	Path(string) string
 }
 
-type jobEnqueuer interface {
-	Enqueue(context.Context, string, string, json.RawMessage, dygo.EnqueueOptions) (dygo.JobExecution, error)
-}
-
 type scopeChecker interface {
 	RecordScope(context.Context, permissions.Request) (permissions.Scope, error)
 }
@@ -52,7 +47,7 @@ type Service struct {
 	queryer      db.RecordQueryer
 	store        db.RecordStore
 	blobs        BlobStore
-	jobs         jobEnqueuer
+	jobs         dygo.JobData
 	checker      scopeChecker
 	actor        *dygo.Actor
 	rollbackKeys *[]string
@@ -62,7 +57,7 @@ type Service struct {
 var _ dygo.FileData = Service{}
 
 // NewService returns a private file service backed by metadata-driven Core records.
-func NewService(queryer db.RecordQueryer, blobs BlobStore, jobs jobEnqueuer, checker scopeChecker) Service {
+func NewService(queryer db.RecordQueryer, blobs BlobStore, jobs dygo.JobData, checker scopeChecker) Service {
 	return Service{queryer: queryer, store: db.NewRecordStoreWithHookPolicy(queryer, db.RecordMutationHooksNone), blobs: blobs, jobs: jobs, checker: checker}
 }
 
@@ -288,8 +283,7 @@ func (s Service) remove(ctx context.Context, id int64) error {
 	if paths, ok := s.blobs.(blobPathProvider); ok {
 		payload.Path = paths.Path(file.StorageKey)
 	}
-	body, _ := json.Marshal(payload)
-	_, err = s.jobs.Enqueue(ctx, coreApp, cleanupJob, body, dygo.EnqueueOptions{IdempotencyKey: "file-cleanup:" + fmt.Sprint(id)})
+	_, err = cleanupJob.Enqueue(ctx, s.jobs, payload, dygo.EnqueueOptions{IdempotencyKey: "file-cleanup:" + fmt.Sprint(id)})
 	return err
 }
 
@@ -406,11 +400,6 @@ func fileFromRecord(record db.Record) (dygo.File, error) {
 	file := dygo.File{ID: id, Name: stringValue(record["name"]), Filename: stringValue(record["filename"]), StorageKey: stringValue(record["storage-key"]), Checksum: stringValue(record["checksum"]), ContentType: stringValue(record["content-type"]), Size: size, Private: private, Actor: stringValue(record["actor"]), Retired: retired}
 	file.Target = dygo.FileTarget{App: stringValue(record["app"]), Entity: stringValue(record["entity"]), RecordID: numberValue(record["record-id"]), Field: stringValue(record["field"])}
 	return file, nil
-}
-
-type cleanupPayload struct {
-	StorageKey string `json:"storage-key"`
-	Path       string `json:"path,omitempty"`
 }
 
 func fileError(code string, message string) error {
