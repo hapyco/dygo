@@ -111,7 +111,11 @@ func TestPostgresCollectionReadScopeAndSystemInsertParity(t *testing.T) {
 	}
 	id := record["id"].(int64)
 	for _, allowed := range []bool{false, true} {
-		scoped := store.WithScope(RecordScope{Where: "($1::boolean OR $2::boolean)", Args: []any{true, allowed}, FieldRead: map[string]string{"contacts": "$2::boolean"}})
+		scoped := store.WithScope(RecordScope{
+			Where:     `"_dygo_record"."id" = $1 AND $2::boolean IS NOT NULL`,
+			Args:      []any{id, allowed},
+			FieldRead: map[string]string{"contacts": "$2::boolean"},
+		})
 		got, err := scoped.GetRecordByIdentity(ctx, "audit", "parent", id)
 		if err != nil {
 			t.Fatal(err)

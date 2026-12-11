@@ -116,24 +116,12 @@ func (s RecordStore) validateProposedScope(ctx context.Context, layout recordLay
 	if s.scope == nil || ((s.scope.Where == "" || s.scope.Where == "TRUE") && len(s.scope.FieldWrite) == 0) {
 		return nil
 	}
-	values := map[string]string{}
-	for index, column := range mutation.Columns {
-		values[column] = mutation.Placeholders[index]
-	}
+	values := mutation.columnExpressions()
 	// PostgreSQL supplies omitted defaults without making them explicit Field
 	// writes. Use catalog defaults: JSON metadata can lose numeric precision,
 	// and PostgreSQL may resolve date literals when the schema is created.
 	if err := s.proposedRecordDefaults(ctx, layout, values); err != nil {
 		return recordError(RecordErrorInternal, "evaluate record defaults failed", map[string]any{"entity": layout.Entity}, err)
-	}
-	columns := append([]string{systemColumnName, systemColumnOwnerID}, storedLayoutColumns(layout)...)
-	selects := make([]string, 0, len(columns))
-	for _, column := range columns {
-		expression := values[column]
-		if expression == "" {
-			expression = "NULL"
-		}
-		selects = append(selects, expression+" AS "+quoteIdent(column))
 	}
 	where := s.scope.Where
 	if where == "" {
@@ -148,7 +136,7 @@ func (s RecordStore) validateProposedScope(ctx context.Context, layout recordLay
 	where = shiftPlaceholders("("+strings.Join(predicates, ") AND (")+")", len(mutation.Values))
 	args := append(append([]any{}, mutation.Values...), s.scope.Args...)
 	var allowed bool
-	query := fmt.Sprintf("SELECT EXISTS (SELECT 1 FROM (SELECT %s) AS %s WHERE %s)", strings.Join(selects, ", "), quoteIdent(recordSelectSourceAlias), where)
+	query := fmt.Sprintf("SELECT EXISTS (SELECT 1 FROM (SELECT %s) AS %s WHERE %s)", layout.proposedSelect(values, ""), quoteIdent(recordSelectSourceAlias), where)
 	if err := s.queryer.QueryRow(ctx, query, args...).Scan(&allowed); err != nil {
 		return recordError(RecordErrorInternal, "evaluate proposed record access failed", map[string]any{"entity": layout.Entity}, err)
 	}
@@ -207,14 +195,37 @@ WHERE a.attrelid = to_regclass($1) AND a.attname = ANY($2::text[]) AND NOT a.att
 	return nil
 }
 
-func storedLayoutColumns(layout recordLayout) []string {
-	columns := []string{}
+func (m recordMutation) columnExpressions() map[string]string {
+	values := make(map[string]string, len(m.Columns))
+	for i, column := range m.Columns {
+		values[column] = m.Placeholders[i]
+	}
+	return values
+}
+
+// An update keeps the existing ID and unchanged values. On create, PostgreSQL
+// assigns the ID after authorization and omitted Fields use defaults or NULL.
+func (layout recordLayout) proposedSelect(values map[string]string, sourceAlias string) string {
+	columns := []string{systemColumnName, systemColumnOwnerID}
+	if sourceAlias != "" {
+		columns = append(columns, systemColumnID)
+	}
 	for _, field := range layout.Fields {
 		if field.Storage && !field.SystemName {
 			columns = append(columns, field.Column)
 		}
 	}
-	return columns
+	for i, column := range columns {
+		expression := values[column]
+		if expression == "" {
+			expression = "NULL"
+			if sourceAlias != "" {
+				expression = quoteIdent(sourceAlias) + "." + quoteIdent(column)
+			}
+		}
+		columns[i] = expression + " AS " + quoteIdent(column)
+	}
+	return strings.Join(columns, ", ")
 }
 
 func shiftPlaceholders(sql string, offset int) string {
@@ -242,22 +253,10 @@ func (s RecordStore) proposedUpdatePredicate(layout recordLayout, mutation recor
 	if s.scope == nil || s.scope.Where == "" || s.scope.Where == "TRUE" {
 		return ""
 	}
-	changed := map[string]string{}
-	for index, column := range mutation.Columns {
-		changed[column] = mutation.Placeholders[index]
-	}
-	columns := append([]string{systemColumnName, systemColumnOwnerID}, storedLayoutColumns(layout)...)
-	selects := make([]string, 0, len(columns))
-	for _, column := range columns {
-		expression := changed[column]
-		if expression == "" {
-			expression = quoteIdent(recordSelectSourceAlias) + "." + quoteIdent(column)
-		}
-		selects = append(selects, expression+" AS "+quoteIdent(column))
-	}
+	proposed := layout.proposedSelect(mutation.columnExpressions(), recordSelectSourceAlias)
 	predicate := strings.ReplaceAll(s.scope.Where, quoteIdent(recordSelectSourceAlias), quoteIdent("_dygo_proposed"))
 	predicate = shiftPlaceholders(predicate, scopeOffset)
-	return fmt.Sprintf("EXISTS (SELECT 1 FROM (SELECT %s) AS %s WHERE %s)", strings.Join(selects, ", "), quoteIdent("_dygo_proposed"), predicate)
+	return fmt.Sprintf("EXISTS (SELECT 1 FROM (SELECT %s) AS %s WHERE %s)", proposed, quoteIdent("_dygo_proposed"), predicate)
 }
 
 func (s RecordStore) scopedRecordFromValues(layout recordLayout, values []any) (Record, error) {
